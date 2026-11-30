@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Cricket App - live scores, fixtures and results">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+  <title>Cricket App</title>
+</head>
+<body>
+  <header class="top"><div class="brand"><span class="ball">●</span> Cricket App</div><span class="tag">Your cricket hub</span></header>
+  <main>
+    <section class="intro"><p class="eyebrow">ALL THINGS CRICKET</p><h1>Follow every match.</h1><p class="muted">Live scores, fixtures and results in one simple place.</p></section>
+    <nav class="tabs" aria-label="Match filters">
+      <button class="active" data-filter="all">All</button><button data-filter="live">Live</button><button data-filter="upcoming">Upcoming</button><button data-filter="results">Results</button>
+    </nav>
+    <section class="section-head"><h2>Featured cricket</h2><span class="muted">Demo layout</span></section>
+    <div id="matches" class="matches">
+      <article class="match" data-kind="live"><div class="match-top"><span class="live-dot">● LIVE</span><span>International</span></div><div class="teams"><div><b>IND</b><small>India</small></div><strong class="score">— / —</strong><div><b>AUS</b><small>Australia</small></div></div><p class="note">Live score connection not configured yet</p></article>
+      <article class="match" data-kind="upcoming"><div class="match-top"><span>UPCOMING</span><span>League cricket</span></div><div class="teams"><div><b>TEAM A</b><small>Home</small></div><strong class="score">vs</strong><div><b>TEAM B</b><small>Away</small></div></div><p class="note">Match schedule demo</p></article>
+      <article class="match" data-kind="results"><div class="match-top"><span>RESULT</span><span>Recent matches</span></div><div class="teams"><div><b>TEAM C</b><small>Home</small></div><strong class="score">—</strong><div><b>TEAM D</b><small>Away</small></div></div><p class="note">Result data will appear after API setup</p></article>
+    </div>
+    <section class="section-head"><h2>Explore</h2></section>
+    <div class="leagues"><div>🏆 <b>IPL</b><small>Indian Premier League</small></div><div>🇮🇳 <b>India</b><small>International & domestic</small></div><div>🏏 <b>WPL</b><small>Women's Premier League</small></div><div>🌍 <b>World cricket</b><small>Global leagues & series</small></div></div>
+    <p class="disclaimer">This is the starter app interface. Real scores, scorecards and commentary are not connected yet, so no live data is being shown.</p>
+  </main>
+  <footer>Cricket App · Made for cricket fans</footer>
+  <script src="app.js"></script>
+</body></html>
