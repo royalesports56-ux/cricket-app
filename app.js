@@ -134,15 +134,15 @@ async function openMatch(id) {
       <div class="detail-panel">
         <p class="eyebrow">MATCH CENTRE</p>
         <h2>${escapeHTML(title)}</h2>
-        <div class="detail-score">
+        <div class="detail-score" id="matchMainScore">
           ${score.runs ?? "—"}/${score.wickets ?? "—"}
         </div>
-        <p class="detail-muted">
+        <p class="detail-muted" id="matchScoreMeta">
           ${escapeHTML(score.team || "")}
           · ${escapeHTML(score.overs ?? "—")} overs
           · Run Rate: ${escapeHTML(data.run_rate ?? "—")}
         </p>
-        <p class="detail-muted">${escapeHTML(data.status || "")}</p>
+        <p class="detail-muted" id="matchStatus">${escapeHTML(data.status || "")}</p>
       </div>
 
       <div class="commentary-panel">
@@ -159,24 +159,24 @@ async function openMatch(id) {
 
       <div class="detail-panel">
         <h3>Batting</h3>
-        ${renderTable(
+        <div id="battingTable">${renderTable(
           ["Batter", "R", "B", "4s", "6s"],
           batting.map(player => [
             player.name, player.runs, player.balls,
             player.fours, player.sixes
           ])
-        )}
+        )}</div>
       </div>
 
       <div class="detail-panel">
         <h3>Bowling</h3>
-        ${renderTable(
+        <div id="bowlingTable">${renderTable(
           ["Bowler", "O", "R", "W", "Econ"],
           bowling.map(player => [
             player.name, player.overs, player.runs,
             player.wickets, player.econ
           ])
-        )}
+        )}</div>
       </div>`;
 
     startCommentaryUpdates(id);
@@ -296,7 +296,7 @@ function renderCommentary(items, mini) {
   }
 
   box.innerHTML = balls.map(item => {
-    const id = `${item.innings_id}-${item.ball}-${item.timestamp}`;
+    const id = item.delivery_id || `${item.innings_id}-${item.ball}-${item.timestamp}`;
     const isNew = id === previousDeliveryId;
     const result = item.result || "?";
 
@@ -312,6 +312,33 @@ function renderCommentary(items, mini) {
   }).join("");
 }
 
+
+function updateLivePlayerTable(tableId, headers, livePlayers, mapPlayer) {
+  const box = document.getElementById(tableId);
+  if (!box || !livePlayers.length) return;
+
+  const rows = [...box.querySelectorAll("tbody tr")].map(row =>
+    [...row.cells].map(cell => cell.textContent.trim())
+  );
+
+  livePlayers.forEach(player => {
+    const newRow = mapPlayer(player);
+    const name = String(newRow[0] || "").toLowerCase();
+
+    const existingIndex = rows.findIndex(row =>
+      String(row[0] || "").toLowerCase() === name
+    );
+
+    if (existingIndex >= 0) {
+      rows[existingIndex] = newRow;
+    } else {
+      rows.push(newRow);
+    }
+  });
+
+  box.innerHTML = renderTable(headers, rows);
+}
+
 async function loadCommentary(matchId) {
   try {
     const response = await fetch(
@@ -321,11 +348,63 @@ async function loadCommentary(matchId) {
 
     const result = await response.json();
     const data = result.data || {};
+    const mini = data.miniscore || {};
+
+    // Keep the main score synchronized with commentary miniscore.
+    const scoreBox = document.getElementById("matchMainScore");
+    const metaBox = document.getElementById("matchScoreMeta");
+    const statusBox = document.getElementById("matchStatus");
+
+    if (scoreBox && mini.batTeam) {
+      scoreBox.textContent =
+        `${mini.batTeam.teamScore ?? "—"}/${mini.batTeam.teamWkts ?? "—"}`;
+    }
+
+    if (metaBox && mini.batTeam) {
+      const team = mini.batTeamScoreObj?.teamName || "";
+      metaBox.textContent =
+        `${team} · ${mini.overs ?? "—"} overs · Run Rate: ${mini.currentRunRate ?? "—"}`;
+    }
+
+    if (statusBox && mini.status) {
+      statusBox.textContent = mini.status;
+    }
+
+    const liveBatters = [
+      mini.batsmanStriker,
+      mini.batsmanNonStriker
+    ].filter(Boolean);
+
+    updateLivePlayerTable(
+      "battingTable",
+      ["Batter", "R", "B", "4s", "6s"],
+      liveBatters,
+      player => [
+        player.name, player.runs, player.balls,
+        player.fours, player.sixes
+      ]
+    );
+
+    const liveBowlers = [
+      mini.bowlerStriker,
+      mini.bowlerNonStriker
+    ].filter(Boolean);
+
+    updateLivePlayerTable(
+      "bowlingTable",
+      ["Bowler", "O", "R", "W", "Econ"],
+      liveBowlers,
+      player => [
+        player.name, player.overs, player.runs,
+        player.wickets, player.economy
+      ]
+    );
+
     const balls = (data.commentary || []).filter(item => item.type === "ball");
 
     if (balls.length) {
       const latest = balls[0];
-      const latestId = `${latest.innings_id}-${latest.ball}-${latest.timestamp}`;
+      const latestId = latest.delivery_id || `${latest.innings_id}-${latest.ball}-${latest.timestamp}`;
 
       if (previousDeliveryId && latestId !== previousDeliveryId) {
         previousDeliveryId = latestId;
@@ -348,12 +427,70 @@ async function loadCommentary(matchId) {
   }
 }
 
+async function refreshMatchScore(matchId) {
+  try {
+    const response = await fetch(
+      `${API}/matches/${encodeURIComponent(matchId)}/live`
+    );
+    if (!response.ok) throw new Error(`Server error: ${response.status}`);
+
+    const result = await response.json();
+    const data = result.data;
+    if (!data) return;
+
+    const score = data.current_score || {};
+    const scoreBox = document.getElementById("matchMainScore");
+    const metaBox = document.getElementById("matchScoreMeta");
+    const statusBox = document.getElementById("matchStatus");
+    const battingBox = document.getElementById("battingTable");
+    const bowlingBox = document.getElementById("bowlingTable");
+
+    if (scoreBox) {
+      scoreBox.textContent =
+        `${score.runs ?? "—"}/${score.wickets ?? "—"}`;
+    }
+
+    if (metaBox) {
+      metaBox.textContent =
+        `${score.team || ""} · ${score.overs ?? "—"} overs · Run Rate: ${data.run_rate ?? "—"}`;
+    }
+
+    if (statusBox) statusBox.textContent = data.status || "";
+
+    const batting = Array.isArray(data.batting) ? data.batting : [];
+    const bowling = Array.isArray(data.bowling) ? data.bowling : [];
+
+    if (battingBox) {
+      battingBox.innerHTML = renderTable(
+        ["Batter", "R", "B", "4s", "6s"],
+        batting.map(player => [
+          player.name, player.runs, player.balls,
+          player.fours, player.sixes
+        ])
+      );
+    }
+
+    if (bowlingBox) {
+      bowlingBox.innerHTML = renderTable(
+        ["Bowler", "O", "R", "W", "Econ"],
+        bowling.map(player => [
+          player.name, player.overs, player.runs,
+          player.wickets, player.econ
+        ])
+      );
+    }
+  } catch (error) {
+    console.error("Live score refresh error:", error);
+  }
+}
+
 function startCommentaryUpdates(matchId) {
   clearInterval(commentaryTimer);
   previousDeliveryId = null;
   currentCommentaryMatchId = String(matchId);
 
   loadCommentary(matchId);
+
   commentaryTimer = setInterval(() => {
     if (currentCommentaryMatchId === String(matchId)) {
       loadCommentary(matchId);
