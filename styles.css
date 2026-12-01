@@ -297,3 +297,54 @@ footer {
 @keyframes ball-pop { 0% { transform:scale(.65) rotate(-25deg); } 65% { transform:scale(1.18) rotate(8deg); } 100% { transform:scale(1) rotate(0); } }
 .commentary-empty { color:#9aabc2; font-size:13px; padding:18px 0; }
 @media (prefers-reduced-motion: reduce) { .ball-new, .ball-new .ball-result { animation:none; } }
+
+/* Recent overs tracker */
+#recentOvers {
+  margin: 14px 0 20px;
+}
+
+.recent-over-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid #2a3a52;
+}
+
+.recent-over-label {
+  width: 48px;
+  flex-shrink: 0;
+  color: #91a3bd;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.recent-over-balls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.recent-over-ball {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #293b55;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.recent-over-ball.boundary {
+  background: #16834a;
+}
+
+.recent-over-ball.wicket {
+  background: #c83e50;
+}
+
+.recent-over-ball.extra {
+  background: #8a6425;
+}

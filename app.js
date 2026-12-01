@@ -151,6 +151,7 @@ async function openMatch(id) {
           <span class="commentary-live">● LIVE</span>
         </div>
         <p id="commentaryScore" class="detail-muted">Loading live score...</p>
+        <div id="recentOvers"></div>
         <div id="commentaryContent">
           <p class="commentary-empty">Loading commentary...</p>
         </div>
@@ -261,6 +262,34 @@ function renderCommentary(items, mini) {
   }
 
   const balls = items.filter(item => item.type === "ball");
+
+  const oversBox = document.getElementById("recentOvers");
+  if (oversBox) {
+    const groups = new Map();
+    [...balls].reverse().forEach(item => {
+      const overNumber = String(item.ball || "").split(".")[0];
+      const groupKey = `${item.innings_id}-${overNumber}`;
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, { over: overNumber, deliveries: [] });
+      }
+      groups.get(groupKey).deliveries.push(item);
+    });
+
+    const recentOvers = [...groups.values()].slice(-3).reverse();
+
+    oversBox.innerHTML = recentOvers.map(({ over, deliveries }) => `
+      <div class="recent-over-row">
+        <span class="recent-over-label">${escapeHTML(over)} ov</span>
+        <div class="recent-over-balls">
+          ${deliveries.map(item => {
+            const result = item.result || "?";
+            return `<span class="recent-over-ball ${getBallClass(result)}">${escapeHTML(result)}</span>`;
+          }).join("")}
+        </div>
+      </div>
+    `).join("");
+  }
+
   if (!balls.length) {
     box.innerHTML = '<p class="commentary-empty">Ball-by-ball commentary not available yet.</p>';
     return;
