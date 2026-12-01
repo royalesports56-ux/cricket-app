@@ -276,3 +276,24 @@ footer {
   .team-score { font-size: 16px; }
   footer { flex-direction: column; text-align: center; }
 }
+
+/* Live ball-by-ball commentary */
+.commentary-panel { padding:20px; border:1px solid #293b55; background:#142239; border-radius:16px; margin-bottom:14px; }
+.commentary-heading { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.commentary-heading h3 { margin:0; }
+.commentary-live { color:#42dca0; font-size:10px; font-weight:800; }
+.commentary-item { display:grid; grid-template-columns:42px 38px 1fr; align-items:start; gap:12px; padding:14px 0; border-bottom:1px solid #2a3a52; }
+.commentary-item:last-child { border-bottom:0; }
+.commentary-over { color:#91a3bd; font-size:12px; padding-top:9px; }
+.ball-result { width:36px; height:36px; display:grid; place-items:center; border-radius:50%; background:#263b54; color:#fff; font-weight:900; font-size:13px; }
+.ball-result.boundary { background:#16834a; }
+.ball-result.wicket { background:#c83e50; }
+.ball-result.extra { background:#8a6425; }
+.commentary-text { color:#dce5f2; font-size:13px; line-height:1.6; padding-top:7px; }
+.commentary-bowler { color:#8fa2bd; font-size:10px; margin-bottom:4px; }
+.ball-new { animation: ball-arrival .65s ease-out; }
+@keyframes ball-arrival { 0% { background:#285d4c; transform:translateX(8px); } 100% { background:transparent; transform:translateX(0); } }
+.ball-new .ball-result { animation: ball-pop .55s ease-out; }
+@keyframes ball-pop { 0% { transform:scale(.65) rotate(-25deg); } 65% { transform:scale(1.18) rotate(8deg); } 100% { transform:scale(1) rotate(0); } }
+.commentary-empty { color:#9aabc2; font-size:13px; padding:18px 0; }
+@media (prefers-reduced-motion: reduce) { .ball-new, .ball-new .ball-result { animation:none; } }

@@ -145,6 +145,17 @@ async function openMatch(id) {
         <p class="detail-muted">${escapeHTML(data.status || "")}</p>
       </div>
 
+      <div class="commentary-panel">
+        <div class="commentary-heading">
+          <h3>Ball-by-Ball Commentary</h3>
+          <span class="commentary-live">● LIVE</span>
+        </div>
+        <p id="commentaryScore" class="detail-muted">Loading live score...</p>
+        <div id="commentaryContent">
+          <p class="commentary-empty">Loading commentary...</p>
+        </div>
+      </div>
+
       <div class="detail-panel">
         <h3>Batting</h3>
         ${renderTable(
@@ -166,6 +177,8 @@ async function openMatch(id) {
           ])
         )}
       </div>`;
+
+    startCommentaryUpdates(id);
   } catch (error) {
     console.error("Scorecard error:", error);
     matchDetails.innerHTML = `
@@ -209,6 +222,7 @@ document.querySelectorAll("[data-filter]").forEach(button => {
 refreshButton.addEventListener("click", loadMatches);
 
 document.getElementById("backButton").addEventListener("click", () => {
+  stopCommentaryUpdates();
   detailView.hidden = true;
   homeView.hidden = false;
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -216,8 +230,110 @@ document.getElementById("backButton").addEventListener("click", () => {
 
 document.getElementById("homeLink").addEventListener("click", event => {
   event.preventDefault();
+  stopCommentaryUpdates();
   detailView.hidden = true;
   homeView.hidden = false;
 });
 
 loadMatches();
+
+// Ball-by-ball commentary
+let commentaryTimer = null;
+let previousDeliveryId = null;
+let currentCommentaryMatchId = null;
+
+function getBallClass(result) {
+  if (result === "W") return "wicket";
+  if (result === "4" || result === "6") return "boundary";
+  if (["WD", "NB", "B", "LB"].includes(result)) return "extra";
+  return "";
+}
+
+function renderCommentary(items, mini) {
+  const box = document.getElementById("commentaryContent");
+  const scoreBox = document.getElementById("commentaryScore");
+  if (!box) return;
+
+  if (mini) {
+    const team = mini.batTeam || {};
+    scoreBox.textContent =
+      `${team.teamScore ?? "—"}/${team.teamWkts ?? "—"} · ${mini.overs ?? "—"} overs`;
+  }
+
+  const balls = items.filter(item => item.type === "ball");
+  if (!balls.length) {
+    box.innerHTML = '<p class="commentary-empty">Ball-by-ball commentary not available yet.</p>';
+    return;
+  }
+
+  box.innerHTML = balls.map(item => {
+    const id = `${item.innings_id}-${item.ball}-${item.timestamp}`;
+    const isNew = id === previousDeliveryId;
+    const result = item.result || "?";
+
+    return `
+      <div class="commentary-item ${isNew ? "ball-new" : ""}">
+        <span class="commentary-over">${escapeHTML(item.ball)}</span>
+        <span class="ball-result ${getBallClass(result)}">${escapeHTML(result)}</span>
+        <div>
+          <div class="commentary-bowler">${escapeHTML(item.bowler || "")}</div>
+          <div class="commentary-text">${escapeHTML(item.text || "")}</div>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+async function loadCommentary(matchId) {
+  try {
+    const response = await fetch(
+      `${API}/matches/${encodeURIComponent(matchId)}/commentary`
+    );
+    if (!response.ok) throw new Error(`Server error: ${response.status}`);
+
+    const result = await response.json();
+    const data = result.data || {};
+    const balls = (data.commentary || []).filter(item => item.type === "ball");
+
+    if (balls.length) {
+      const latest = balls[0];
+      const latestId = `${latest.innings_id}-${latest.ball}-${latest.timestamp}`;
+
+      if (previousDeliveryId && latestId !== previousDeliveryId) {
+        previousDeliveryId = latestId;
+        renderCommentary(data.commentary, data.miniscore);
+      } else {
+        previousDeliveryId = latestId;
+        renderCommentary(data.commentary, data.miniscore);
+        document.querySelectorAll(".ball-new").forEach(item =>
+          item.classList.remove("ball-new")
+        );
+      }
+    } else {
+      renderCommentary(data.commentary || [], data.miniscore);
+    }
+  } catch (error) {
+    console.error("Commentary loading error:", error);
+    const box = document.getElementById("commentaryContent");
+    if (box) box.innerHTML =
+      '<p class="commentary-empty">Commentary temporarily unavailable.</p>';
+  }
+}
+
+function startCommentaryUpdates(matchId) {
+  clearInterval(commentaryTimer);
+  previousDeliveryId = null;
+  currentCommentaryMatchId = String(matchId);
+
+  loadCommentary(matchId);
+  commentaryTimer = setInterval(() => {
+    if (currentCommentaryMatchId === String(matchId)) {
+      loadCommentary(matchId);
+    }
+  }, 5000);
+}
+
+function stopCommentaryUpdates() {
+  clearInterval(commentaryTimer);
+  commentaryTimer = null;
+  currentCommentaryMatchId = null;
+}
