@@ -5,23 +5,71 @@ const matchCount = document.getElementById("matchCount");
 const connectionStatus = document.getElementById("connectionStatus");
 const refreshButton = document.getElementById("refreshButton");
 const homeView = document.getElementById("homeView");
+const matchesView = document.getElementById("matchesView");
 const detailView = document.getElementById("detailView");
 const matchDetails = document.getElementById("matchDetails");
 
 let allMatches = [];
 let activeFilter = "all";
+let searchQuery = "";
+const matchCardScoreCache = new Map();
+const matchCardScoreLoading = new Set();
 
-function getMatchKind(status = "") {
-  const value = status.toLowerCase();
+const searchButton = document.getElementById("searchButton");
+const searchPanel = document.getElementById("searchPanel");
+const matchSearchInput = document.getElementById("matchSearchInput");
+const clearSearchButton = document.getElementById("clearSearchButton");
 
-  if (value.includes("live") || value.includes("innings") ||
-      value.includes("batting") || value.includes("opt to")) {
-    return "Live";
+searchButton.addEventListener("click", () => {
+  searchPanel.hidden = !searchPanel.hidden;
+
+  if (!searchPanel.hidden) {
+    matchSearchInput.focus();
+  } else {
+    searchQuery = "";
+    matchSearchInput.value = "";
+    renderMatches();
+  }
+});
+
+matchSearchInput.addEventListener("input", () => {
+  searchQuery = matchSearchInput.value.trim().toLowerCase();
+  renderMatches();
+});
+
+clearSearchButton.addEventListener("click", () => {
+  matchSearchInput.value = "";
+  searchQuery = "";
+  renderMatches();
+  matchSearchInput.focus();
+});
+
+
+function getMatchKind(status = "", title = "") {
+  const statusText = String(status).toLowerCase().trim();
+  const matchText = `${statusText} ${String(title).toLowerCase()}`;
+
+  // Completed matches
+  if (
+    ["completed", "complete", "finished", "result"].includes(statusText) ||
+    matchText.includes(" won") ||
+    matchText.includes("draw") ||
+    matchText.includes("abandon") ||
+    matchText.includes("no result") ||
+    matchText.includes("match over") ||
+    matchText.includes("complete")
+  ) {
+    return "Completed";
   }
 
-  if (value.includes("won") || value.includes("draw") ||
-      value.includes("abandon") || value.includes("no result")) {
-    return "Completed";
+  // Live matches
+  if (
+    statusText.includes("live") ||
+    statusText.includes("innings") ||
+    statusText.includes("batting") ||
+    statusText.includes("opt to")
+  ) {
+    return "Live";
   }
 
   return "Upcoming";
@@ -37,10 +85,37 @@ function escapeHTML(value = "") {
   })[char]);
 }
 
+function renderTeamSide(teamName, teamDetail = {}) {
+  const name = String(teamName || teamDetail.name || "Team");
+  const initials = name.split(/\s+/).map(word => word[0]).join("").slice(0, 3).toUpperCase();
+  const logo = typeof teamDetail.logo === "string" && /^https?:\/\//i.test(teamDetail.logo)
+    ? teamDetail.logo
+    : "";
+
+  return `<div class="team-side">
+    ${logo
+      ? `<img class="team-logo" src="${escapeHTML(logo)}" alt="${escapeHTML(name)} logo" loading="lazy">`
+      : `<span class="team-logo" aria-label="${escapeHTML(name)}">${escapeHTML(initials)}</span>`}
+    <span class="team-name">${escapeHTML(name)}</span>
+  </div>`;
+}
+
 function renderMatches() {
-  const filtered = activeFilter === "all"
-    ? allMatches
-    : allMatches.filter(match => getMatchKind(match.status) === activeFilter);
+  const filtered = allMatches.filter(match => {
+    const matchesFilter = activeFilter === "all" ||
+      getMatchKind(match.status, match.title) === activeFilter;
+
+    const teams = Array.isArray(match.teams) ? match.teams : [];
+    const searchableText = [
+      match.title,
+      match.status,
+      ...teams
+    ].join(" ").toLowerCase();
+
+    const matchesSearch = searchableText.includes(searchQuery);
+
+    return matchesFilter && matchesSearch;
+  });
 
   matchCount.textContent = `${filtered.length} matches`;
 
@@ -51,24 +126,49 @@ function renderMatches() {
 
   matchesBox.innerHTML = filtered.map(match => {
     const teams = Array.isArray(match.teams) ? match.teams : [];
-    const firstTeam = teams[0] || "Team 1";
-    const secondTeam = teams[1] || "Team 2";
-    const kind = getMatchKind(match.status);
-    const title = match.title || `${firstTeam} vs ${secondTeam}`;
+    const teamDetails = Array.isArray(match.team_details) ? match.team_details : [];
+    const hasTeams = teams.length >= 2;
+    const firstTeam = teams[0] || teamDetails[0]?.name || "Loading team";
+    const secondTeam = teams[1] || teamDetails[1]?.name || "Loading team";
+    const kind = getMatchKind(match.status, match.title);
+    const rawTitle = match.title || `${firstTeam} vs ${secondTeam}`;
+    const title = rawTitle.replace(/\s*[-–|]\s*(Live|Upcoming|Finished|Completed)\s*$/i, "") || rawTitle;
 
     return `
       <article class="match-card" data-match-id="${Number(match.id)}">
         <div class="match-top">
-          <span class="${kind === "Live" ? "live-label" : ""}">${escapeHTML(kind)}</span>
-          <span>${escapeHTML(match.start_time || "Match centre")}</span>
+          <span class="match-heading" title="${escapeHTML(title)}">${escapeHTML(title)}</span>
+          <span class="match-kind-label ${kind === "Live" ? "live-label" : kind === "Completed" ? "completed-label" : "upcoming-label"}">${escapeHTML(kind === "Completed" ? "Finished" : kind)}</span>
         </div>
-        <div class="teams">
-          <div><span class="team-name">${escapeHTML(firstTeam)}</span></div>
+        ${hasTeams ? `
+        <div class="teams" data-match-teams="${Number(match.id)}">
+          ${renderTeamSide(firstTeam, teamDetails[0])}
           <span class="vs">VS</span>
-          <div><span class="team-name">${escapeHTML(secondTeam)}</span></div>
+          ${renderTeamSide(secondTeam, teamDetails[1])}
         </div>
+        ` : `<div class="match-title-fallback">${escapeHTML(title)}</div>`}
+        ${kind === "Live" ? (() => {
+          const score = matchCardScoreCache.get(String(match.id));
+          return `<div class="match-card-score" data-match-score="${Number(match.id)}">
+            ${score ? `
+              ${score.firstInnings ? `
+                <div class="innings-row">
+                  <span class="innings-label">1ST INNINGS</span>
+                  <strong>${escapeHTML(score.firstInnings.team)} ${escapeHTML(score.firstInnings.runs)}/${escapeHTML(score.firstInnings.wickets)}</strong>
+                  <span>${escapeHTML(score.firstInnings.overs)} overs</span>
+                </div>
+              ` : ""}
+              <div class="innings-row current-innings">
+                <span class="innings-label">${score.currentInningsNumber}${score.currentInningsNumber === 1 ? "ST" : score.currentInningsNumber === 2 ? "ND" : score.currentInningsNumber === 3 ? "RD" : "TH"} INNINGS · LIVE</span>
+                <strong>${escapeHTML(score.team)} ${escapeHTML(score.runs)}/${escapeHTML(score.wickets)}</strong>
+                <span>${escapeHTML(score.overs)} overs · RR ${escapeHTML(score.runRate)}</span>
+              </div>
+              <div class="chase-status">${escapeHTML(score.chaseStatus || "Live match")}</div>
+            ` : '<span>Loading innings scores...</span>'}
+          </div>`;
+        })() : ""}
         <div class="match-bottom">
-          <span>${escapeHTML(title)}</span>
+          ${hasTeams ? `<span>${escapeHTML(title)}</span>` : ""}
           <button type="button">View scorecard →</button>
         </div>
       </article>`;
@@ -77,8 +177,99 @@ function renderMatches() {
   matchesBox.querySelectorAll(".match-card").forEach(card => {
     card.addEventListener("click", () => openMatch(card.dataset.matchId));
   });
+
+  filtered.forEach(match => loadMatchCardScore(match.id));
 }
 
+async function loadMatchCardScore(id) {
+  const key = String(id);
+
+  if (matchCardScoreCache.has(key) || matchCardScoreLoading.has(key)) return;
+
+  matchCardScoreLoading.add(key);
+
+  try {
+    const response = await fetch(`${API}/matches/${encodeURIComponent(id)}/live`);
+    if (!response.ok) throw new Error(`Server error: ${response.status}`);
+
+    const result = await response.json();
+    const data = result.data || {};
+    const match = allMatches.find(item => String(item.id) === key);
+    const fetchedTeams = Array.isArray(data.teams) ? data.teams : [];
+    const fetchedTeamDetails = Array.isArray(data.team_details) ? data.team_details : [];
+
+    if (fetchedTeams.length >= 2) {
+      const teamsTarget = matchesBox.querySelector(`[data-match-teams="${key}"]`);
+      if (teamsTarget) {
+        teamsTarget.innerHTML = [
+          renderTeamSide(fetchedTeams[0], fetchedTeamDetails[0]),
+          '<span class="vs">VS</span>',
+          renderTeamSide(fetchedTeams[1], fetchedTeamDetails[1])
+        ].join("");
+      }
+    }
+
+    if (getMatchKind(match?.status, match?.title) !== "Live") return;
+
+    const innings = Array.isArray(data.innings) ? data.innings : [];
+
+    const orderedInnings = [...innings].sort(
+      (a, b) => Number(a.innings || 0) - Number(b.innings || 0)
+    );
+
+    const current = orderedInnings.length
+      ? orderedInnings[orderedInnings.length - 1]
+      : (data.current_score || {});
+
+    const first = orderedInnings.length > 1 ? orderedInnings[0] : null;
+
+    if (!orderedInnings.length && !data.current_score) {
+      throw new Error("No innings score available");
+    }
+
+    const scoreData = {
+      firstInnings: first ? {
+        team: first.team || "Team",
+        runs: first.runs ?? "—",
+        wickets: first.wickets ?? "—",
+        overs: first.overs ?? "—"
+      } : null,
+      currentInningsNumber: Number(current.innings || orderedInnings.length || 1),
+      team: current.team || "Current innings",
+      runs: current.runs ?? "—",
+      wickets: current.wickets ?? "—",
+      overs: current.overs ?? "—",
+      runRate: current.run_rate ?? data.run_rate ?? "—",
+      chaseStatus: data.status || ""
+    };
+
+    matchCardScoreCache.set(key, scoreData);
+
+    const target = matchesBox.querySelector(`[data-match-score="${key}"]`);
+    if (target) {
+      target.innerHTML = `
+        ${scoreData.firstInnings ? `
+          <div class="innings-row">
+            <span class="innings-label">1ST INNINGS</span>
+            <strong>${escapeHTML(scoreData.firstInnings.team)} ${escapeHTML(scoreData.firstInnings.runs)}/${escapeHTML(scoreData.firstInnings.wickets)}</strong>
+            <span>${escapeHTML(scoreData.firstInnings.overs)} overs</span>
+          </div>
+        ` : ""}
+        <div class="innings-row current-innings">
+          <span class="innings-label">${scoreData.currentInningsNumber}${scoreData.currentInningsNumber === 1 ? "ST" : scoreData.currentInningsNumber === 2 ? "ND" : scoreData.currentInningsNumber === 3 ? "RD" : "TH"} INNINGS · LIVE</span>
+          <strong>${escapeHTML(scoreData.team)} ${escapeHTML(scoreData.runs)}/${escapeHTML(scoreData.wickets)}</strong>
+          <span>${escapeHTML(scoreData.overs)} overs · RR ${escapeHTML(scoreData.runRate)}</span>
+        </div>
+        <div class="chase-status">${escapeHTML(scoreData.chaseStatus || "Live match")}</div>`;
+    }
+  } catch (error) {
+    console.warn("Match card score unavailable:", id, error);
+    const target = matchesBox.querySelector(`[data-match-score="${key}"]`);
+    if (target) target.innerHTML = "<span>Live score temporarily unavailable</span>";
+  } finally {
+    matchCardScoreLoading.delete(key);
+  }
+}
 async function loadMatches() {
   connectionStatus.textContent = "Connecting to cricket API...";
   matchesBox.innerHTML = '<div class="loading-card">Loading live matches...</div>';
@@ -113,6 +304,7 @@ async function loadMatches() {
 
 async function openMatch(id) {
   homeView.hidden = true;
+  matchesView.hidden = true;
   detailView.hidden = false;
   matchDetails.innerHTML = '<div class="loading-card">Loading match scorecard...</div>';
 
@@ -149,6 +341,11 @@ async function openMatch(id) {
         <div class="commentary-heading">
           <h3>Ball-by-Ball Commentary</h3>
           <span class="commentary-live">● LIVE</span>
+        </div>
+        <div id="liveBallIndicator" class="live-ball-indicator">
+          <span class="live-ball-label">LAST BALL</span>
+          <span id="liveBallResult" class="live-ball-result">—</span>
+          <span id="liveBallDescription" class="live-ball-description">Waiting for delivery</span>
         </div>
         <p id="commentaryScore" class="detail-muted">Loading live score...</p>
         <div id="recentOvers"></div>
@@ -210,9 +407,9 @@ function renderTable(headers, rows) {
     </div>`;
 }
 
-document.querySelectorAll("[data-filter]").forEach(button => {
+document.querySelectorAll(".match-tabs [data-filter]").forEach(button => {
   button.addEventListener("click", () => {
-    document.querySelectorAll("[data-filter]").forEach(item =>
+    document.querySelectorAll(".match-tabs [data-filter]").forEach(item =>
       item.classList.remove("active"));
     button.classList.add("active");
     activeFilter = button.dataset.filter;
@@ -224,16 +421,12 @@ refreshButton.addEventListener("click", loadMatches);
 
 document.getElementById("backButton").addEventListener("click", () => {
   stopCommentaryUpdates();
-  detailView.hidden = true;
-  homeView.hidden = false;
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  navigateToPage("matches");
 });
 
 document.getElementById("homeLink").addEventListener("click", event => {
   event.preventDefault();
-  stopCommentaryUpdates();
-  detailView.hidden = true;
-  homeView.hidden = false;
+  navigateToPage("home");
 });
 
 loadMatches();
@@ -245,9 +438,48 @@ let currentCommentaryMatchId = null;
 
 function getBallClass(result) {
   if (result === "W") return "wicket";
-  if (result === "4" || result === "6") return "boundary";
-  if (["WD", "NB", "B", "LB"].includes(result)) return "extra";
+  if (result === "4") return "boundary boundary-four";
+  if (result === "6") return "boundary boundary-six";
+  if (["WD", "NB", "B", "LB"].includes(result)) {
+    return `extra extra-${result.toLowerCase()}`;
+  }
+  if (["1", "2", "3"].includes(result)) return "run";
+  if (result === "0") return "dot";
   return "";
+}
+
+function updateLiveBallIndicator(item, animate = false) {
+  const indicator = document.getElementById("liveBallIndicator");
+  const resultBox = document.getElementById("liveBallResult");
+  const descriptionBox = document.getElementById("liveBallDescription");
+
+  if (!indicator || !resultBox || !descriptionBox || !item) return;
+
+  const result = String(item.result || "?");
+  const descriptions = {
+    "0": "DOT BALL",
+    "1": "1 RUN",
+    "2": "2 RUNS",
+    "3": "3 RUNS",
+    "4": "FOUR!",
+    "6": "SIX!",
+    "W": "WICKET!",
+    "WD": "WIDE BALL",
+    "NB": "NO BALL",
+    "B": "BYE",
+    "LB": "LEG BYE"
+  };
+
+  resultBox.textContent = result;
+  resultBox.className = `live-ball-result ${getBallClass(result)}`;
+  descriptionBox.textContent = descriptions[result] || "DELIVERY";
+
+  indicator.classList.remove("live-ball-arrival");
+
+  if (animate) {
+    void indicator.offsetWidth;
+    indicator.classList.add("live-ball-arrival");
+  }
 }
 
 function renderCommentary(items, mini) {
@@ -406,12 +638,15 @@ async function loadCommentary(matchId) {
       const latest = balls[0];
       const latestId = latest.delivery_id || `${latest.innings_id}-${latest.ball}-${latest.timestamp}`;
 
-      if (previousDeliveryId && latestId !== previousDeliveryId) {
-        previousDeliveryId = latestId;
-        renderCommentary(data.commentary, data.miniscore);
-      } else {
-        previousDeliveryId = latestId;
-        renderCommentary(data.commentary, data.miniscore);
+      const isNewDelivery = Boolean(
+        previousDeliveryId && latestId !== previousDeliveryId
+      );
+
+      previousDeliveryId = latestId;
+      renderCommentary(data.commentary, data.miniscore);
+      updateLiveBallIndicator(latest, isNewDelivery);
+
+      if (!isNewDelivery) {
         document.querySelectorAll(".ball-new").forEach(item =>
           item.classList.remove("ball-new")
         );
@@ -503,3 +738,101 @@ function stopCommentaryUpdates() {
   commentaryTimer = null;
   currentCommentaryMatchId = null;
 }
+
+// Main app navigation
+const otherView = document.getElementById("otherView");
+const otherPageTitle = document.getElementById("otherPageTitle");
+const otherPageSubtitle = document.getElementById("otherPageSubtitle");
+const otherPageContent = document.getElementById("otherPageContent");
+
+const explorePages = {
+  series: {
+    title: "Series",
+    subtitle: "Explore cricket tournaments and fixtures.",
+    message: "Series information will appear here when the series data source is connected."
+  },
+  teams: {
+    title: "Teams",
+    subtitle: "Explore international and domestic cricket teams.",
+    message: "Team profiles and squad information are not available yet."
+  },
+  players: {
+    title: "Players",
+    subtitle: "Discover players, profiles and career records.",
+    message: "Player profiles and statistics are not available yet."
+  },
+  rankings: {
+    title: "Rankings",
+    subtitle: "Track team and player rankings.",
+    message: "Official rankings will appear here when ranking data is connected."
+  },
+  channels: {
+    title: "Channels",
+    subtitle: "Explore cricket channels and coverage.",
+    message: "Cricket channels will be available here soon."
+  },
+  profile: {
+    title: "Your Profile",
+    subtitle: "Your cricket experience and preferences.",
+    message: "Profile settings will be available here soon."
+  }
+};
+
+function navigateToPage(page) {
+  stopCommentaryUpdates();
+  detailView.hidden = true;
+
+  document.querySelectorAll(".nav-item").forEach(button => {
+    button.classList.toggle("active", button.dataset.page === page);
+  });
+
+  if (page === "home") {
+    homeView.hidden = false;
+    matchesView.hidden = true;
+    otherView.hidden = true;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+
+  if (page === "matches") {
+    homeView.hidden = true;
+    matchesView.hidden = false;
+    otherView.hidden = true;
+
+    activeFilter = "Live";
+    document.querySelectorAll(".match-tabs [data-filter]").forEach(button => {
+      button.classList.toggle("active", button.dataset.filter === activeFilter);
+    });
+
+    renderMatches();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+
+  const content = explorePages[page];
+  if (!content) return;
+
+  homeView.hidden = true;
+  matchesView.hidden = true;
+  otherView.hidden = false;
+  otherPageTitle.textContent = content.title;
+  otherPageSubtitle.textContent = content.subtitle;
+  otherPageContent.innerHTML = `
+    <div class="explore-panel">
+      <div class="explore-panel-icon">🏏</div>
+      <h2>${content.title}</h2>
+      <p>${content.message}</p>
+    </div>
+  `;
+
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+document.querySelectorAll("[data-page]").forEach(button => {
+  button.addEventListener("click", () => {
+    navigateToPage(button.dataset.page);
+  });
+});
+
+// Open Matches by default when the app starts.
+navigateToPage("matches");

@@ -3,71 +3,147 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101c35">
-  <meta name="description" content="Cricket live scores and match centre demo">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Cricket live scores, match centre and statistics">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
-  <title>Cricket Live - Demo</title>
+  <title>Cricket</title>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="#" id="homeLink">
-      <span class="brand-icon">🏏</span>
-      <span>CRICKET<span class="brand-light">LIVE</span></span>
+  <header class="app-header">
+    <a class="brand" href="#" id="homeLink" aria-label="Home">
+      <span class="brand-mark">C</span>
+      <span class="brand-name">CRICKET</span>
     </a>
-    <span class="demo-label">TEST VERSION</span>
+    <div class="header-actions">
+      <button class="icon-button" id="searchButton" aria-label="Search">⌕</button>
+      <button class="icon-button" id="notificationButton" aria-label="Notifications">♧</button>
+      <button class="avatar-button" data-page="profile" aria-label="Profile">U</button>
+    </div>
   </header>
 
-  <main class="container">
-    <section class="welcome">
-      <p class="eyebrow">YOUR MATCH CENTRE</p>
-      <h1>Cricket, <span>live.</span></h1>
-      <p class="welcome-subtitle">Every match. Every moment.</p>
-    </section>
+  <section class="search-panel" id="searchPanel" hidden>
+    <label for="matchSearchInput">Search teams or matches</label>
+    <input id="matchSearchInput" type="search" placeholder="e.g. India, Australia..." autocomplete="off">
+    <button type="button" id="clearSearchButton">Clear</button>
+  </section>
 
-    <section class="status-strip">
-      <span class="status-dot"></span>
-      <span id="connectionStatus">Connecting to live scores...</span>
-      <button id="refreshButton" class="refresh-button" type="button">↻ Refresh</button>
-    </section>
-
-    <nav class="filter-tabs" aria-label="Match filters">
-      <button class="filter-button active" data-filter="all">All</button>
-      <button class="filter-button" data-filter="Live">Live</button>
-      <button class="filter-button" data-filter="Upcoming">Upcoming</button>
-      <button class="filter-button" data-filter="Completed">Results</button>
-    </nav>
-
-    <section id="homeView">
-      <div class="section-heading">
+  <main class="app-main">
+    <section id="homeView" class="page-view">
+      <section class="welcome-section">
         <div>
-          <p class="eyebrow">TODAY ON THE FIELD</p>
-          <h2>Matches</h2>
+          <p class="eyebrow">WELCOME BACK</p>
+          <h1>Cricket <span>Live</span></h1>
+          <p class="welcome-copy">Catch every moment of the game.</p>
         </div>
-        <span class="count-label" id="matchCount">Loading...</span>
-      </div>
+        <div class="welcome-ball">🏏</div>
+      </section>
 
-      <div id="matches" class="match-list">
-        <div class="loading-card">Loading cricket matches...</div>
-      </div>
+      <section class="home-section">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">EXPLORE CRICKET</p>
+            <h2>Discover</h2>
+          </div>
+        </div>
+        <div class="discover-grid">
+          <button class="discover-card series-card" data-page="series">
+            <span class="discover-icon">🏆</span>
+            <strong>Series</strong>
+            <small>Tournaments & fixtures</small>
+            <span class="discover-arrow">↗</span>
+          </button>
+          <button class="discover-card teams-card" data-page="teams">
+            <span class="discover-icon">👥</span>
+            <strong>Teams</strong>
+            <small>Squads & team details</small>
+            <span class="discover-arrow">↗</span>
+          </button>
+          <button class="discover-card players-card" data-page="players">
+            <span class="discover-icon">🏏</span>
+            <strong>Players</strong>
+            <small>Profiles & records</small>
+            <span class="discover-arrow">↗</span>
+          </button>
+          <button class="discover-card rankings-card" data-page="rankings">
+            <span class="discover-icon">📊</span>
+            <strong>Rankings</strong>
+            <small>Team & player rankings</small>
+            <span class="discover-arrow">↗</span>
+          </button>
+        </div>
+      </section>
     </section>
 
-    <section id="detailView" hidden>
-      <button class="back-button" id="backButton" type="button">← All matches</button>
+
+    <section id="matchesView" class="page-view" hidden>
+      <div class="page-heading">
+        <p class="eyebrow">ALL THE ACTION</p>
+        <h1>Matches</h1>
+        <p>Live scores, upcoming fixtures and results.</p>
+      </div>
+
+      <section class="quick-links match-tabs" aria-label="Match categories">
+        <button class="quick-link active" data-filter="Live">Live</button>
+        <button class="quick-link" data-filter="Upcoming">Upcoming</button>
+        <button class="quick-link" data-filter="Completed">Finished</button>
+      </section>
+
+      <section class="featured-section">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">DON'T MISS THE ACTION</p>
+            <h2>All matches</h2>
+          </div>
+          <button class="text-button" data-page="matches">View all →</button>
+        </div>
+
+        <div class="status-strip">
+          <span class="status-dot"></span>
+          <span id="connectionStatus">Connecting to cricket scores...</span>
+          <button id="refreshButton" class="refresh-button" type="button">↻</button>
+        </div>
+
+        <div id="matches" class="match-list">
+          <div class="loading-card">Loading cricket matches...</div>
+        </div>
+        <span id="matchCount" class="count-label">Loading...</span>
+      </section>
+    </section>
+
+    <section id="detailView" class="page-view" hidden>
+      <button class="back-button" id="backButton" type="button">← Back to matches</button>
       <div id="matchDetails"></div>
     </section>
 
-    <section class="info-section">
-      <p class="eyebrow">BUILT FOR CRICKET FANS</p>
-      <h2>Follow the game.</h2>
-      <p>Live scores, match results and scorecards in one place.</p>
+    <section id="otherView" class="page-view" hidden>
+      <div class="page-heading">
+        <p class="eyebrow">EXPLORE</p>
+        <h1 id="otherPageTitle">Matches</h1>
+        <p id="otherPageSubtitle">Follow your favourite cricket action.</p>
+      </div>
+      <div id="otherPageContent"></div>
     </section>
   </main>
 
-  <footer>
-    <span>CRICKET LIVE DEMO</span>
-    <span>Test website · Not the final app</span>
-  </footer>
+  <nav class="bottom-nav" aria-label="Main navigation">
+    <button class="nav-item" data-page="home">
+      <span class="nav-icon">⌂</span>
+      <span>Home</span>
+    </button>
+    <button class="nav-item active" data-page="matches">
+      <span class="nav-icon">▤</span>
+      <span>Matches</span>
+    </button>
+    <button class="nav-item" data-page="channels">
+      <span class="nav-icon">▣</span>
+      <span>Channels</span>
+    </button>
+    <button class="nav-item" data-page="profile">
+      <span class="nav-icon">○</span>
+      <span>Profile</span>
+    </button>
+  </nav>
 
   <script src="app.js"></script>
 </body>
