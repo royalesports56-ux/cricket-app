@@ -36,6 +36,7 @@ let currentOpenMatchKind = "Live";
 let currentMatchCentreTab = "live";
 let currentOpenMatchSnapshot = null;
 let activeMatchRequestToken = 0;
+let scorecardSelectedInningsId = null;
 let lastLiveEventDeliveryId = null;
 let lastLiveRibbonScrollKey = null;
 let isAllOversOpen = false;
@@ -4051,10 +4052,10 @@ async function openMatch(id) {
 
       <!-- 3. SCORECARD TAB -->
       <section class="mc-panel" data-mc-panel="scorecard" role="tabpanel" hidden>
-        <div id="mcScorecardInnings">${renderDetailInningsSummary(data, currentOpenMatchSnapshot.mini, listMatch)}</div>
+        <div class="sc-innings-tabs" id="mcScorecardInningsTabs" role="tablist" aria-label="Select innings" hidden></div>
         <div class="detail-scorecard-group" id="scorecardSection">
           <div class="detail-panel">
-            <h3>Batting</h3>
+            <h3 id="scBattingHeading">Batting</h3>
             <div id="battingTable">${renderTable(
               ["Batter", "R", "B", "4s", "6s", "SR"],
               batting.map(player => [
@@ -4067,6 +4068,8 @@ async function openMatch(id) {
               ]),
               "mc-scorecard-batting-table"
             )}</div>
+            <div id="scExtrasRow" hidden></div>
+            <div id="scDidNotBat" hidden></div>
           </div>
 
           <div class="detail-panel">
@@ -4080,6 +4083,10 @@ async function openMatch(id) {
               "mc-bowling-table"
             )}</div>
           </div>
+        </div>
+        <div class="detail-panel" id="scNotStartedPanel" hidden>
+          <p class="sc-not-started-msg">Inning has not started yet.</p>
+          <p class="sc-not-started-sub">The full scorecard will appear here once play begins.</p>
         </div>
       </section>
 
@@ -4132,6 +4139,8 @@ async function openMatch(id) {
 
     setMatchCentreTab("live");
     updateLiveTabUI(currentOpenMatchSnapshot);
+    scorecardSelectedInningsId = null;
+    renderScorecardTab(currentOpenMatchSnapshot);
     startCommentaryUpdates(id, kind === "Live");
   } catch (error) {
     if (error?.name === "AbortError" || requestToken !== activeMatchRequestToken) return;
@@ -4148,6 +4157,188 @@ async function openMatch(id) {
     if (errBackBtn) errBackBtn.addEventListener("click", closeMatchCentre);
     const retryBtn = document.getElementById("retryMatchButton");
     if (retryBtn) retryBtn.addEventListener("click", () => openMatch(id));
+  }
+}
+
+function getScorecardStartedInnings(match = {}, data = {}, mini = null) {
+  const inningsList = getSynchronizedInningsList(match, data, mini);
+  return inningsList.filter(inn =>
+    inn.runs !== null && inn.runs !== undefined && oversToBallCount(inn.overs) >= 0
+  );
+}
+
+function getScorecardExtrasData(data = {}, mini = null) {
+  const candidates = [
+    mini?.matchScoreDetails?.inningsScoreList?.find(inn => inn && (inn.extras !== undefined || inn.extrasDetail)),
+    mini?.matchScoreDetails || {}
+  ];
+  for (const source of candidates) {
+    const total = Number(source?.extras);
+    if (Number.isFinite(total) && total >= 0) {
+      const detail = source?.extrasDetail || {};
+      const breakdown = [
+        { label: "NB", value: detail.noBalls ?? source?.no_balls ?? source?.noballs },
+        { label: "WD", value: detail.wides ?? source?.wides ?? source?.wide },
+        { label: "B", value: detail.byes ?? source?.byes ?? source?.bye },
+        { label: "LB", value: detail.legByes ?? source?.legByes ?? source?.legbyes ?? source?.leg_byes },
+        { label: "P", value: detail.penalty ?? source?.penalty }
+      ].filter(item => Number(item.value) > 0)
+        .map(item => `${item.label} ${Number(item.value)}`)
+        .join(", ");
+      return { total, breakdown };
+    }
+  }
+  return null;
+}
+
+function getScorecardDidNotBat(data = {}) {
+  const raw = data.did_not_bat || data.didNotBat || data.dnb;
+  if (!Array.isArray(raw)) return [];
+  return raw.map(item => {
+    if (typeof item === "string") return { name: item, dismissal: "" };
+    const name = String(item?.name || "").trim();
+    if (!name) return null;
+    const dismissal = String(item?.dismissal || "").trim();
+    return { name, dismissal };
+  }).filter(Boolean);
+}
+
+function renderScorecardBattingRows(batters = []) {
+  return batters.map(player => {
+    const name = String(player.name || "").trim();
+    if (!name) return "";
+    const dismissalRaw = String(player.dismissal || "").trim().toLowerCase();
+    const isNotOut = dismissalRaw === "batting" || dismissalRaw === "not out" || dismissalRaw === "notout";
+    const dismissalText = isNotOut ? "not out" : String(player.dismissal || "").trim();
+    return [
+      { name, dismissal: dismissalText },
+      player.runs ?? 0,
+      player.balls ?? 0,
+      player.fours ?? 0,
+      player.sixes ?? 0,
+      player.sr ?? "—"
+    ];
+  }).filter(Boolean);
+}
+
+function renderScorecardInningsSelector(innings = [], selectedId = null) {
+  if (innings.length <= 1) return "";
+  return innings.map(inn => {
+    const isSel = Number(inn.inningsId) === Number(selectedId);
+    const wicketsPart = inn.wickets !== null && inn.wickets !== undefined ? `-${inn.wickets}` : "";
+    const oversPart = inn.overs !== null && inn.overs !== undefined ? ` (${inn.overs})` : "";
+    return `
+      <button type="button" class="sc-inn-tab${isSel ? " active" : ""}" role="tab"
+        aria-selected="${String(isSel)}" data-sc-innings="${escapeHTML(String(inn.inningsId))}">
+        ${escapeHTML(inn.short)}${escapeHTML(String(inn.runs ?? 0))}${escapeHTML(wicketsPart)}${escapeHTML(oversPart)}
+      </button>`;
+  }).join("");
+}
+
+function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
+  if (!snapshot) return;
+  const { match = {}, data = {}, mini = null } = snapshot;
+
+  const started = getScorecardStartedInnings(match, data, mini);
+  const inningsList = getSynchronizedInningsList(match, data, mini);
+  const notStartedList = inningsList.filter(inn =>
+    !started.some(item => Number(item.inningsId) === Number(inn.inningsId))
+  );
+
+  const tabsHost = document.getElementById("mcScorecardInningsTabs");
+  const battingHost = document.getElementById("battingTable");
+  const bowlingHost = document.getElementById("bowlingTable");
+  const battingHeading = document.getElementById("scBattingHeading");
+  const extrasHost = document.getElementById("scExtrasRow");
+  const dnbHost = document.getElementById("scDidNotBat");
+  const notStartedPanel = document.getElementById("scNotStartedPanel");
+  const groupHost = document.getElementById("scorecardSection");
+
+  if (!tabsHost || !battingHost || !groupHost) return;
+
+  if (!started.length) {
+    if (tabsHost) tabsHost.hidden = true;
+    if (groupHost) groupHost.hidden = true;
+    if (notStartedPanel) notStartedPanel.hidden = false;
+    return;
+  }
+
+  if (scorecardSelectedInningsId === null ||
+      !started.some(inn => Number(inn.inningsId) === Number(scorecardSelectedInningsId))) {
+    scorecardSelectedInningsId = Number(started[started.length - 1].inningsId);
+  }
+  const selectedId = Number(scorecardSelectedInningsId);
+  const selectedInn = started.find(inn => Number(inn.inningsId) === selectedId) || started[started.length - 1];
+
+  if (tabsHost) {
+    const markup = renderScorecardInningsSelector(started, selectedId);
+    tabsHost.innerHTML = markup;
+    tabsHost.hidden = !markup;
+  }
+  tabsHost.querySelectorAll("[data-sc-innings]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      scorecardSelectedInningsId = Number(btn.dataset.scInnings);
+      renderScorecardTab();
+    });
+  });
+
+  if (groupHost) groupHost.hidden = false;
+  if (notStartedPanel) notStartedPanel.hidden = true;
+
+  const batting = Array.isArray(data.batting) ? data.batting : [];
+  const bowling = Array.isArray(data.bowling) ? data.bowling : [];
+  const rows = renderScorecardBattingRows(batting);
+  const extras = getScorecardExtrasData(data, mini);
+  const dnbList = getScorecardDidNotBat(data);
+
+  if (battingHeading) {
+    battingHeading.textContent = `${selectedInn.short || "Batting"} — Batting`;
+  }
+
+  battingHost.innerHTML = renderTable(
+    ["Batter", "R", "B", "4s", "6s", "SR"],
+    rows,
+    "mc-scorecard-batting-table"
+  );
+
+  if (extrasHost) {
+    if (extras) {
+      extrasHost.hidden = false;
+      extrasHost.innerHTML = `
+        <div class="sc-extras-row">
+          <span class="sc-extras-label">Extras</span>
+          <span class="sc-extras-detail">${escapeHTML(extras.breakdown || "")}</span>
+          <span class="sc-extras-total">${escapeHTML(String(extras.total))}</span>
+        </div>`;
+    } else {
+      extrasHost.hidden = true;
+      extrasHost.innerHTML = "";
+    }
+  }
+
+  if (dnbHost) {
+    if (dnbList.length) {
+      dnbHost.hidden = false;
+      dnbHost.innerHTML = `
+        <div class="sc-dnb">
+          <span class="sc-dnb-label">Did Not Bat:</span>
+          <span class="sc-dnb-names">${escapeHTML(dnbList.map(p => p.name).join(", "))}</span>
+        </div>`;
+    } else {
+      dnbHost.hidden = true;
+      dnbHost.innerHTML = "";
+    }
+  }
+
+  if (bowlingHost) {
+    bowlingHost.innerHTML = renderTable(
+      ["Bowler", "O", "R", "W", "Econ"],
+      bowling.map(player => [
+        player.name, player.overs, player.runs,
+        player.wickets, player.econ
+      ]),
+      "mc-bowling-table"
+    );
   }
 }
 
@@ -4356,6 +4547,7 @@ function closeMatchCentre() {
   stopCommentaryUpdates();
   isAllOversOpen = false;
   allOversSelectedInningsId = null;
+  scorecardSelectedInningsId = null;
   if (allOversView) allOversView.hidden = true;
   currentOpenMatchId = null;
   currentOpenMatchSnapshot = null;
@@ -4659,6 +4851,7 @@ async function loadCommentary(matchId) {
     if (currentOpenMatchKind === "Live" && mini && !detailView.hidden) {
       syncMiniPlayersToScorecard(mini);
     }
+    renderScorecardTab();
 
     const balls = commentaryItems.filter(item => item.type === "ball");
 
@@ -4777,6 +4970,7 @@ async function refreshMatchScore(matchId) {
     if (currentOpenMatchKind === "Live" && currentOpenMatchSnapshot?.mini && !detailView.hidden) {
       syncMiniPlayersToScorecard(currentOpenMatchSnapshot.mini);
     }
+    renderScorecardTab();
   } catch (error) {
     if (error?.name === "AbortError") return;
     console.error("Live score refresh error:", error);

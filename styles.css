@@ -2734,6 +2734,109 @@ img.team-logo.is-crest.team-logo--lg {
   white-space: normal;
 }
 
+/* ===== SCORECARD TAB: INNINGS SELECTOR ===== */
+.sc-innings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.sc-inn-tab {
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sc-inn-tab:hover {
+  border-color: rgba(107, 60, 230, 0.32);
+}
+
+.sc-inn-tab.active {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.sc-extras-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sc-extras-detail {
+  flex: 1;
+  margin-left: 14px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.sc-extras-total {
+  font-family: "JetBrains Mono", "Plus Jakarta Sans", monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--purple-800);
+}
+
+.sc-dnb {
+  padding: 9px 14px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.sc-dnb-label {
+  color: var(--text-secondary);
+  font-weight: 700;
+  margin-right: 6px;
+}
+
+.sc-not-started-panel,
+.sc-not-started-block {
+  text-align: center;
+  padding: 22px 16px;
+}
+
+.sc-not-started-innings {
+  margin: 0 0 6px;
+  color: var(--purple-800);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.sc-not-started-msg {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.sc-not-started-sub {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
 /* ===== COMMENTARY & BALL TRACKER ===== */
 .commentary-heading {
   display: flex;
