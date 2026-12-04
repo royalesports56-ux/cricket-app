@@ -37,6 +37,7 @@ let currentMatchCentreTab = "live";
 let currentOpenMatchSnapshot = null;
 let activeMatchRequestToken = 0;
 let scorecardSelectedInningsId = null;
+const scorecardRenderSignatures = new Map();
 let lastLiveEventDeliveryId = null;
 let lastLiveRibbonScrollKey = null;
 let isAllOversOpen = false;
@@ -4140,6 +4141,7 @@ async function openMatch(id) {
     setMatchCentreTab("live");
     updateLiveTabUI(currentOpenMatchSnapshot);
     scorecardSelectedInningsId = null;
+    scorecardRenderSignatures.clear();
     renderScorecardTab(currentOpenMatchSnapshot);
     startCommentaryUpdates(id, kind === "Live");
   } catch (error) {
@@ -4241,9 +4243,6 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
 
   const started = getScorecardStartedInnings(match, data, mini);
   const inningsList = getSynchronizedInningsList(match, data, mini);
-  const notStartedList = inningsList.filter(inn =>
-    !started.some(item => Number(item.inningsId) === Number(inn.inningsId))
-  );
 
   const tabsHost = document.getElementById("mcScorecardInningsTabs");
   const battingHost = document.getElementById("battingTable");
@@ -4256,10 +4255,19 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
 
   if (!tabsHost || !battingHost || !groupHost) return;
 
-  if (!started.length) {
-    if (tabsHost) tabsHost.hidden = true;
-    if (groupHost) groupHost.hidden = true;
-    if (notStartedPanel) notStartedPanel.hidden = false;
+  const notStartedSignature = started.length ? "started" : JSON.stringify(inningsList);
+  if (scorecardRenderSignatures.get("notStarted") !== notStartedSignature) {
+    scorecardRenderSignatures.set("notStarted", notStartedSignature);
+    if (!started.length) {
+      tabsHost.hidden = true;
+      groupHost.hidden = true;
+      if (notStartedPanel) notStartedPanel.hidden = false;
+      return;
+    }
+    tabsHost.hidden = false;
+    groupHost.hidden = false;
+    if (notStartedPanel) notStartedPanel.hidden = true;
+  } else if (!started.length) {
     return;
   }
 
@@ -4270,20 +4278,19 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
   const selectedId = Number(scorecardSelectedInningsId);
   const selectedInn = started.find(inn => Number(inn.inningsId) === selectedId) || started[started.length - 1];
 
-  if (tabsHost) {
+  const tabsSignature = `${selectedId}|${started.map(inn => `${inn.inningsId}:${inn.short}:${inn.runs}:${inn.wickets}:${inn.overs}`).join(",")}`;
+  if (scorecardRenderSignatures.get("tabs") !== tabsSignature) {
+    scorecardRenderSignatures.set("tabs", tabsSignature);
     const markup = renderScorecardInningsSelector(started, selectedId);
     tabsHost.innerHTML = markup;
     tabsHost.hidden = !markup;
-  }
-  tabsHost.querySelectorAll("[data-sc-innings]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      scorecardSelectedInningsId = Number(btn.dataset.scInnings);
-      renderScorecardTab();
+    tabsHost.querySelectorAll("[data-sc-innings]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        scorecardSelectedInningsId = Number(btn.dataset.scInnings);
+        renderScorecardTab();
+      });
     });
-  });
-
-  if (groupHost) groupHost.hidden = false;
-  if (notStartedPanel) notStartedPanel.hidden = true;
+  }
 
   const batting = Array.isArray(data.batting) ? data.batting : [];
   const bowling = Array.isArray(data.bowling) ? data.bowling : [];
@@ -4291,17 +4298,22 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
   const extras = getScorecardExtrasData(data, mini);
   const dnbList = getScorecardDidNotBat(data);
 
-  if (battingHeading) {
-    battingHeading.textContent = `${selectedInn.short || "Batting"} — Batting`;
+  const battingSignature = JSON.stringify([selectedInn.short || "", rows]);
+  if (scorecardRenderSignatures.get("batting") !== battingSignature) {
+    scorecardRenderSignatures.set("batting", battingSignature);
+    if (battingHeading) {
+      battingHeading.textContent = `${selectedInn.short || "Batting"} — Batting`;
+    }
+    battingHost.innerHTML = renderTable(
+      ["Batter", "R", "B", "4s", "6s", "SR"],
+      rows,
+      "mc-scorecard-batting-table"
+    );
   }
 
-  battingHost.innerHTML = renderTable(
-    ["Batter", "R", "B", "4s", "6s", "SR"],
-    rows,
-    "mc-scorecard-batting-table"
-  );
-
-  if (extrasHost) {
+  const extrasSignature = extras ? JSON.stringify(extras) : "";
+  if (extrasHost && scorecardRenderSignatures.get("extras") !== extrasSignature) {
+    scorecardRenderSignatures.set("extras", extrasSignature);
     if (extras) {
       extrasHost.hidden = false;
       extrasHost.innerHTML = `
@@ -4316,7 +4328,9 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
     }
   }
 
-  if (dnbHost) {
+  const dnbSignature = JSON.stringify(dnbList);
+  if (dnbHost && scorecardRenderSignatures.get("dnb") !== dnbSignature) {
+    scorecardRenderSignatures.set("dnb", dnbSignature);
     if (dnbList.length) {
       dnbHost.hidden = false;
       dnbHost.innerHTML = `
@@ -4330,7 +4344,9 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
     }
   }
 
-  if (bowlingHost) {
+  const bowlingSignature = JSON.stringify(bowling);
+  if (bowlingHost && scorecardRenderSignatures.get("bowling") !== bowlingSignature) {
+    scorecardRenderSignatures.set("bowling", bowlingSignature);
     bowlingHost.innerHTML = renderTable(
       ["Bowler", "O", "R", "W", "Econ"],
       bowling.map(player => [
@@ -4548,6 +4564,7 @@ function closeMatchCentre() {
   isAllOversOpen = false;
   allOversSelectedInningsId = null;
   scorecardSelectedInningsId = null;
+  scorecardRenderSignatures.clear();
   if (allOversView) allOversView.hidden = true;
   currentOpenMatchId = null;
   currentOpenMatchSnapshot = null;
@@ -4753,6 +4770,14 @@ function syncMiniPlayersToScorecard(mini) {
     mini.batsmanStriker,
     mini.batsmanNonStriker
   ].filter(p => p && String(p.name || "").trim());
+
+  const battingSignature = JSON.stringify(liveBatters.map(p =>
+    [p.name, p.runs, p.balls, p.fours, p.sixes, p.strikeRate]
+  ));
+  if (scorecardRenderSignatures.get("miniBatting") === battingSignature) {
+    return;
+  }
+  scorecardRenderSignatures.set("miniBatting", battingSignature);
 
   updateLivePlayerTable(
     "battingTable",
