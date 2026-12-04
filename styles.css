@@ -2739,13 +2739,17 @@ img.team-logo.is-crest.team-logo--lg {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 8px;
   margin-bottom: 10px;
+  width: 100%;
 }
 
 .sc-inn-tab {
-  min-height: 32px;
-  padding: 5px 12px;
+  min-height: 38px;
+  min-width: 88px;
+  max-width: 200px;
+  padding: 5px 14px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -2753,6 +2757,9 @@ img.team-logo.is-crest.team-logo--lg {
   font-size: 11.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }

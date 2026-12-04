@@ -4074,7 +4074,7 @@ async function openMatch(id) {
           </div>
 
           <div class="detail-panel">
-            <h3>Bowling</h3>
+            <h3 id="scBowlingHeading">Bowling</h3>
             <div id="bowlingTable">${renderTable(
               ["Bowler", "O", "R", "W", "Econ"],
               bowling.map(player => [
@@ -4278,6 +4278,17 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
   const selectedId = Number(scorecardSelectedInningsId);
   const selectedInn = started.find(inn => Number(inn.inningsId) === selectedId) || started[started.length - 1];
 
+  // The feed exposes a single batting/bowling array covering only the latest
+  // started innings; earlier innings have no player-level data available.
+  const dataInningsId = Number(mini?.inningsId || started[started.length - 1].inningsId || 1);
+  const selectedHasPlayerData = selectedId === dataInningsId;
+
+  const teams = Array.isArray(data.teams) ? data.teams : (Array.isArray(match.teams) ? match.teams : []);
+  const teamDetails = Array.isArray(data.team_details) ? data.team_details : (Array.isArray(match.team_details) ? match.team_details : []);
+  const bowlingTeamName = teams.find(name => String(name || "").trim() &&
+    String(name).toLowerCase() !== String(selectedInn.fullName || "").toLowerCase()) || "";
+  const bowlingTeamShort = getTeamShortName(bowlingTeamName, teamDetails[teams.indexOf(bowlingTeamName)] || {});
+
   const tabsSignature = `${selectedId}|${started.map(inn => `${inn.inningsId}:${inn.short}:${inn.runs}:${inn.wickets}:${inn.overs}`).join(",")}`;
   if (scorecardRenderSignatures.get("tabs") !== tabsSignature) {
     scorecardRenderSignatures.set("tabs", tabsSignature);
@@ -4292,26 +4303,24 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
     });
   }
 
-  const batting = Array.isArray(data.batting) ? data.batting : [];
-  const bowling = Array.isArray(data.bowling) ? data.bowling : [];
+  const batting = selectedHasPlayerData && Array.isArray(data.batting) ? data.batting : [];
+  const bowling = selectedHasPlayerData && Array.isArray(data.bowling) ? data.bowling : [];
   const rows = renderScorecardBattingRows(batting);
-  const extras = getScorecardExtrasData(data, mini);
-  const dnbList = getScorecardDidNotBat(data);
+  const extras = selectedHasPlayerData ? getScorecardExtrasData(data, mini) : null;
+  const dnbList = selectedHasPlayerData ? getScorecardDidNotBat(data) : [];
 
-  const battingSignature = JSON.stringify([selectedInn.short || "", rows]);
+  const battingSignature = JSON.stringify([selectedId, selectedInn.short || "", rows, selectedHasPlayerData]);
   if (scorecardRenderSignatures.get("batting") !== battingSignature) {
     scorecardRenderSignatures.set("batting", battingSignature);
     if (battingHeading) {
       battingHeading.textContent = `${selectedInn.short || "Batting"} — Batting`;
     }
-    battingHost.innerHTML = renderTable(
-      ["Batter", "R", "B", "4s", "6s", "SR"],
-      rows,
-      "mc-scorecard-batting-table"
-    );
+    battingHost.innerHTML = rows.length
+      ? renderTable(["Batter", "R", "B", "4s", "6s", "SR"], rows, "mc-scorecard-batting-table")
+      : '<p class="detail-muted">Player-by-player batting detail for this innings is not available in the current feed.</p>';
   }
 
-  const extrasSignature = extras ? JSON.stringify(extras) : "";
+  const extrasSignature = JSON.stringify([selectedId, extras]);
   if (extrasHost && scorecardRenderSignatures.get("extras") !== extrasSignature) {
     scorecardRenderSignatures.set("extras", extrasSignature);
     if (extras) {
@@ -4328,7 +4337,7 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
     }
   }
 
-  const dnbSignature = JSON.stringify(dnbList);
+  const dnbSignature = JSON.stringify([selectedId, dnbList]);
   if (dnbHost && scorecardRenderSignatures.get("dnb") !== dnbSignature) {
     scorecardRenderSignatures.set("dnb", dnbSignature);
     if (dnbList.length) {
@@ -4344,17 +4353,23 @@ function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
     }
   }
 
-  const bowlingSignature = JSON.stringify(bowling);
+  const bowlingSignature = JSON.stringify([selectedId, bowling, selectedHasPlayerData]);
   if (bowlingHost && scorecardRenderSignatures.get("bowling") !== bowlingSignature) {
     scorecardRenderSignatures.set("bowling", bowlingSignature);
-    bowlingHost.innerHTML = renderTable(
-      ["Bowler", "O", "R", "W", "Econ"],
-      bowling.map(player => [
-        player.name, player.overs, player.runs,
-        player.wickets, player.econ
-      ]),
-      "mc-bowling-table"
-    );
+    const bowlingHeading = document.getElementById("scBowlingHeading");
+    if (bowlingHeading) {
+      bowlingHeading.textContent = `${bowlingTeamShort || "Bowling"} — Bowling`;
+    }
+    bowlingHost.innerHTML = bowling.length
+      ? renderTable(
+          ["Bowler", "O", "M", "R", "W", "Econ"],
+          bowling.map(player => [
+            player.name, player.overs, player.maidens ?? 0,
+            player.runs, player.wickets, player.econ
+          ]),
+          "mc-bowling-table"
+        )
+      : '<p class="detail-muted">Bowling figures for this innings are not available in the current feed.</p>';
   }
 }
 
