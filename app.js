@@ -1,4 +1,7 @@
-const API = "";
+const API =
+  window.location.hostname === "localhost" && window.location.port === ""
+    ? "https://cricket-app-qjuw.onrender.com"
+    : "";
 
 const matchesBox = document.getElementById("matches");
 const matchCount = document.getElementById("matchCount");

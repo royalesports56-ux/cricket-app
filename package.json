@@ -7,9 +7,15 @@
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node --check server.js && node --check app.js",
-    "lint": "node --check server.js && node --check app.js"
+    "lint": "node --check server.js && node --check app.js",
+    "build:web": "node scripts/prepare-web.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
     "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3"
   }
 }

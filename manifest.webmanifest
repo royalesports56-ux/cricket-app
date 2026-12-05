@@ -1,6 +1,6 @@
 {
-  "name": "Cricket App",
-  "short_name": "Cricket",
+  "name": "Wicketly",
+  "short_name": "Wicketly",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#f7f9f7",
