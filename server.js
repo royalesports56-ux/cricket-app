@@ -1,7 +1,10 @@
+import dns from 'dns';
 import http from 'http';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+
+dns.setDefaultResultOrder('ipv4first');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,7 +17,10 @@ const ENV_PORT = Number(process.env.PORT);
 const INITIAL_PORT =
   Number.isFinite(ENV_PORT) && ENV_PORT > 0 ? ENV_PORT : DEFAULT_APP_PORT;
 const UPSTREAM_API = 'https://cricket-api-jma4.onrender.com';
-const UPSTREAM_TIMEOUT_MS = 15000;
+const UPSTREAM_TIMEOUT_MS = 28000;
+const MAX_UPSTREAM_ATTEMPTS = 2;
+const CACHE_MAX_ENTRIES = 100;
+const STALE_CACHE_TTL_MS = 10 * 60 * 1000;
 const INDEX_HTML_PATH = path.join(__dirname, 'index.html');
 const BLOCKED_FILES = new Set([
   '/server.js',
@@ -25,27 +31,119 @@ const BLOCKED_FILES = new Set([
 ]);
 
 let activeServer = null;
+const upstreamCache = new Map();
+const inFlightUpstream = new Map();
+
+function getFreshTtlMs(upstreamPath) {
+  return upstreamPath.startsWith('/live-matches') ? 4000 : 1000;
+}
+
+function setCachedResponse(upstreamPath, entry) {
+  if (upstreamCache.has(upstreamPath)) {
+    upstreamCache.delete(upstreamPath);
+  } else if (upstreamCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = upstreamCache.keys().next().value;
+    if (oldestKey !== undefined) upstreamCache.delete(oldestKey);
+  }
+  upstreamCache.set(upstreamPath, entry);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchUpstreamOnce(upstreamPath) {
+  const upstreamResponse = await fetch(`${UPSTREAM_API}${upstreamPath}`, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'CreasePulse-Proxy/1.0'
+    },
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+  });
+
+  const contentType =
+    upstreamResponse.headers.get('content-type') || 'application/json; charset=utf-8';
+  const body = await upstreamResponse.text();
+
+  return {
+    status: upstreamResponse.status,
+    contentType,
+    body
+  };
+}
+
+async function fetchUpstreamWithResilience(upstreamPath) {
+  const existing = inFlightUpstream.get(upstreamPath);
+  if (existing) return existing;
+
+  const task = (async () => {
+    let lastError = null;
+    for (let attempt = 1; attempt <= MAX_UPSTREAM_ATTEMPTS; attempt += 1) {
+      try {
+        const result = await fetchUpstreamOnce(upstreamPath);
+        if (result.status >= 500 && attempt < MAX_UPSTREAM_ATTEMPTS) {
+          await sleep(400);
+          continue;
+        }
+        if (result.status >= 200 && result.status < 300) {
+          setCachedResponse(upstreamPath, {
+            ...result,
+            fetchedAt: Date.now()
+          });
+        }
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (attempt < MAX_UPSTREAM_ATTEMPTS) {
+          await sleep(400);
+        }
+      }
+    }
+    throw lastError;
+  })().finally(() => {
+    inFlightUpstream.delete(upstreamPath);
+  });
+
+  inFlightUpstream.set(upstreamPath, task);
+  return task;
+}
 
 async function proxyCricketApi(upstreamPath, res) {
-  try {
-    const upstreamResponse = await fetch(`${UPSTREAM_API}${upstreamPath}`, {
-      headers: {
-        Accept: 'application/json'
-      },
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
-    });
-
-    const contentType =
-      upstreamResponse.headers.get('content-type') || 'application/json; charset=utf-8';
-    const body = await upstreamResponse.text();
-
-    res.status(upstreamResponse.status);
-    res.set('Content-Type', contentType);
+  const cached = upstreamCache.get(upstreamPath);
+  const now = Date.now();
+  if (cached && now - cached.fetchedAt < getFreshTtlMs(upstreamPath)) {
+    res.status(cached.status);
+    res.set('Content-Type', cached.contentType);
     res.set('Cache-Control', 'no-store');
-    return res.send(body);
+    return res.send(cached.body);
+  }
+
+  try {
+    const result = await fetchUpstreamWithResilience(upstreamPath);
+    if (result.status >= 500 && cached && now - cached.fetchedAt < STALE_CACHE_TTL_MS) {
+      res.status(cached.status);
+      res.set('Content-Type', cached.contentType);
+      res.set('Cache-Control', 'no-store');
+      return res.send(cached.body);
+    }
+
+    res.status(result.status);
+    res.set('Content-Type', result.contentType);
+    res.set('Cache-Control', 'no-store');
+    return res.send(result.body);
   } catch (error) {
-    console.error(`Upstream proxy error for ${upstreamPath}:`, error);
+    if (cached && Date.now() - cached.fetchedAt < STALE_CACHE_TTL_MS) {
+      res.status(cached.status);
+      res.set('Content-Type', cached.contentType);
+      res.set('Cache-Control', 'no-store');
+      return res.send(cached.body);
+    }
+
     const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    console.warn(
+      `Upstream proxy ${isTimeout ? 'timeout' : 'error'} for ${upstreamPath}:`,
+      error?.message || String(error)
+    );
     return res.status(isTimeout ? 504 : 502).json({
       error: isTimeout
         ? 'Cricket data upstream timed out'
@@ -68,7 +166,11 @@ app.get(/^\/matches\/([^/]+)\/(.+)$/, (req, res) => {
   const matchId = req.params[0];
   const subpath = req.params[1];
 
-  if (subpath.includes('..')) {
+  if (
+    !/^[a-zA-Z0-9_-]+$/.test(matchId) ||
+    subpath.includes('..') ||
+    !/^[a-zA-Z0-9/_-]+$/.test(subpath)
+  ) {
     return res.status(400).json({ error: 'Invalid match path' });
   }
 
@@ -100,6 +202,9 @@ function startServer(port) {
   activeServer = server;
   server.once('listening', () => {
     console.log(`Server running on http://0.0.0.0:${port}`);
+    fetchUpstreamWithResilience('/live-matches').catch(() => {
+      // Ignore startup warm-up errors; request handler retries on demand
+    });
   });
   server.once('error', (error) => {
     if (error?.code === 'EADDRINUSE' && port !== DEFAULT_APP_PORT) {

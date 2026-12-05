@@ -1,62 +1,242 @@
-const API = "";
+// CreasePulse Application — Live Cricket Scores, Series, Match Centre & Discovery
+// Preserves exact CreasePulse UI specifications wired to the Express cricket API proxy.
 
-const matchesBox = document.getElementById("matches");
-const matchCount = document.getElementById("matchCount");
-const refreshButton = document.getElementById("refreshButton");
-const homeView = document.getElementById("homeView");
-const homeDashboard = document.getElementById("homeDashboard");
-const matchesView = document.getElementById("matchesView");
-const detailView = document.getElementById("detailView");
-const allOversView = document.getElementById("allOversView");
-const matchDetails = document.getElementById("matchDetails");
-const seriesView = document.getElementById("seriesView");
-const seriesContent = document.getElementById("seriesContent");
-const rankingsView = document.getElementById("rankingsView");
-const rankingsContent = document.getElementById("rankingsContent");
-const teamsView = document.getElementById("teamsView");
-const teamsContent = document.getElementById("teamsContent");
-const pointsView = document.getElementById("pointsView");
-const pointsContent = document.getElementById("pointsContent");
-const channelsView = document.getElementById("channelsView");
-const channelsContent = document.getElementById("channelsContent");
-const mobileSubnav = document.getElementById("mobileSubnav");
+const appRoot = document.getElementById("app");
+const modalRoot = document.getElementById("modalRoot");
 
+// ===== STORAGE KEYS =====
+const STORAGE_KEYS = {
+  POLL: "cp_match_poll_v1",
+  FAVOURITES: "cp_favourites_v1",
+  SETTINGS: "cp_settings_v1",
+  PROFILE: "cp_profile_v1",
+  ALERTS_READ: "cp_alerts_read_v1"
+};
+
+// ===== DEFAULT STATE =====
 let allMatches = [];
-let activeFilter = "Live";
-let searchQuery = "";
 let isLoadingMatches = true;
-let currentPage = "home";
-let previousPage = "home";
-let activeRankingsFormat = "Test";
-let activeRankingsCategory = "Batters";
-let selectedTeamKey = "";
-let selectedPointsSeries = "";
+let matchesLoadError = "";
+let currentView = "home"; // home | matches | series | news | more | matchCentre | morePlayers | morePlayerProfile | moreTeams | moreTeamProfile | moreRankings | moreRecords | moreFavourites | moreSettings
+let viewHistory = [];
+
+let homeTab = "live"; // live | forYou | upcoming | finished
+let matchesTab = "live"; // live | forYou | upcoming | finished
+let seriesTab = "overview"; // overview | matches | points | teams | stats | venues | news
+let seriesMatchesFilter = "all"; // all | live | upcoming | finished
+let seriesStatsMode = "batting"; // batting | bowling
+let selectedSeriesName = "";
+let newsChip = "all"; // all | live | results | previews
+let collapsedSeriesGroups = new Set();
+
+let topSearchOpen = false;
+let topSearchQuery = "";
+
 let currentOpenMatchId = null;
 let currentOpenMatchKind = "Live";
-let currentMatchCentreTab = "live";
-let currentOpenMatchSnapshot = null;
+let currentMatchCentreTab = "live"; // info | live | commentary | scorecard | history | points
+let currentScorecardInningsIdx = -1;
+let currentInfoTeamIdx = 0;
+let commentaryFilter = "all"; // all | wickets | boundaries | overs
+let commentaryVisibleOversLimit = 6;
 let activeMatchRequestToken = 0;
-let scorecardSelectedInningsId = null;
-const scorecardRenderSignatures = new Map();
 let lastLiveEventDeliveryId = null;
-let lastLiveRibbonScrollKey = null;
-let isAllOversOpen = false;
-let allOversSelectedInningsId = null;
+
+// More Subviews State
+let playersRoleChip = "all"; // all | batter | bowler | allrounder | keeper
+let playersSearchQuery = "";
+let selectedPlayerKey = "";
+let playerProfileTab = "overview"; // overview | stats | matches | news
+let playerProfileFormat = "T20"; // T20 | ODI | Test
+
+let teamsSegment = "international"; // international | domestic | women
+let teamsSearchQuery = "";
+let selectedTeamKey = "";
+let teamProfileTab = "overview"; // overview | squad | matches | stats | news
+
+let rankingsGender = "men"; // men | women
+let rankingsFormat = "T20I"; // T20I | ODI | Test
+let rankingsCategory = "teams"; // teams | batters | bowlers | allrounders
+
+let recordsCategory = "batting"; // batting | bowling | team
+let recordsFormat = "T20"; // T20 | ODI | Test
+
+let favouritesTab = "teams"; // teams | players | series
+let activeModal = null; // null | notifications | profile | matchSwitcher | seriesPicker | matchMore | about | help
+
+// ===== CACHES & REQUEST QUEUE =====
 const matchCardScoreCache = new Map();
 const matchCardScoreLoading = new Set();
 const matchDetailCache = new Map();
 const matchCommentaryCache = new Map();
 const matchLiveProgressionCache = new Map();
-const POLL_STORAGE_KEY = "sportzy_match_poll_v1";
+const matchAuthoritativeStore = new Map();
+const completedCardCache = new Map();
 const localPollVoteMemory = new Map();
+const loadedLogoUrlCache = new Set();
+const failedLogoUrlCache = new Set();
 
 const MAX_CONCURRENT_REQUESTS = 4;
-const DETAIL_CACHE_TTL_MS = 5000;
+const DETAIL_CACHE_TTL_MS = 1800;
+const LIVE_POLL_INTERVAL_MS = 2000;
 const highPriorityQueue = [];
 const lowPriorityQueue = [];
 const inFlightRequests = new Map();
+const livePollInFlight = new Set();
 let activeRequests = 0;
+let livePollTimer = null;
+let livePollTickCount = 0;
+let listRefreshTimer = null;
+let lastMatchCentreScrollRenderSig = "";
 
+// ===== LOCAL PERSISTENCE HELPERS =====
+function readJsonStorage(key, fallback) {
+  try {
+    const raw = window.localStorage?.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key, value) {
+  try {
+    window.localStorage?.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getFavouritesState() {
+  const saved = readJsonStorage(STORAGE_KEYS.FAVOURITES, {});
+  return {
+    teams: Array.isArray(saved.teams) ? saved.teams : [],
+    players: Array.isArray(saved.players) ? saved.players : [],
+    series: Array.isArray(saved.series) ? saved.series : [],
+    matches: Array.isArray(saved.matches) ? saved.matches : []
+  };
+}
+
+function saveFavouritesState(next) {
+  writeJsonStorage(STORAGE_KEYS.FAVOURITES, next);
+}
+
+function getSettingsState() {
+  const saved = readJsonStorage(STORAGE_KEYS.SETTINGS, {});
+  return {
+    theme: ["system", "light", "dark"].includes(saved.theme) ? saved.theme : "light",
+    language: ["en", "hi", "gu"].includes(saved.language) ? saved.language : "en",
+    notifyLiveScores: saved.notifyLiveScores !== undefined ? Boolean(saved.notifyLiveScores) : true,
+    notifyMatchStart: saved.notifyMatchStart !== undefined ? Boolean(saved.notifyMatchStart) : true,
+    notifyMilestones: Boolean(saved.notifyMilestones),
+    notifyNews: Boolean(saved.notifyNews)
+  };
+}
+
+function saveSettingsState(next) {
+  writeJsonStorage(STORAGE_KEYS.SETTINGS, next);
+  applyThemePreference(next.theme);
+}
+
+function getProfileState() {
+  const saved = readJsonStorage(STORAGE_KEYS.PROFILE, {});
+  const name = String(saved.name || "").trim();
+  const initials = name
+    ? name.split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase()
+    : "AV";
+  return {
+    signedIn: Boolean(saved.signedIn && name),
+    name: name || "Guest",
+    initials
+  };
+}
+
+function saveProfileState(next) {
+  writeJsonStorage(STORAGE_KEYS.PROFILE, next);
+}
+
+function applyThemePreference(theme) {
+  let dark = false;
+  if (theme === "dark") {
+    dark = true;
+  } else if (theme === "system" && window.matchMedia) {
+    dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  document.body.classList.toggle("cp-dark", dark);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute("content", dark ? "#111C33" : "#ffffff");
+  }
+}
+
+// ===== HTML ESCAPING & FORMATTING =====
+function escapeHTML(value = "") {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
+  })[char]);
+}
+
+function normalizeTeamToken(value = "") {
+  return String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function normalizeTeamLookupKey(value = "") {
+  return String(value)
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normalizePlayerName(name = "") {
+  return String(name).toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function getInitials(name = "") {
+  const words = String(name)
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return "PL";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+}
+
+// ===== SVG ICONS (EXACT CREASEPULSE SET) =====
+const ICONS = {
+  search: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+  bell: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V11a6 6 0 1112 0v5l1.5 2h-15z"/><path d="M10 21h4"/></svg>',
+  back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>',
+  moreDots: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>',
+  chevronDownDark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#101B35" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  chevronDownBlue: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#176BFF" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  chevronUpMuted: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5B6B82" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>',
+  chevronRightMuted: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5B6B82" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+  checkWhite: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  star: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
+  starFilled: '<svg width="22" height="22" viewBox="0 0 24 24" fill="#176BFF" stroke="#176BFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
+  navHome: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>',
+  navMatches: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M4 12h16"/></svg>',
+  navSeries: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10v5a5 5 0 01-10 0zM12 14v5M8 20h8"/></svg>',
+  navNews: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 13h5"/></svg>',
+  navMore: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/></svg>',
+  playerIcon: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>',
+  teamsIcon: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><circle cx="17" cy="9" r="2.5"/><path d="M2 20c0-3.5 3-5.5 7-5.5s7 2 7 5.5M16 14.5c3 0 6 1.5 6 4.5"/></svg>',
+  rankingsIcon: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>',
+  settingsIcon: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
+  helpIcon: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-1 .7-1.5 1.2-1.5 2.5M12 17h.01"/></svg>',
+  infoIcon: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg>',
+  closeX: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>'
+};
+
+// ===== REQUEST QUEUE =====
 function drainRequestQueue() {
   while (activeRequests < MAX_CONCURRENT_REQUESTS) {
     const next = highPriorityQueue.shift() || lowPriorityQueue.shift();
@@ -162,158 +342,8 @@ function prioritizeForegroundRequests(keepUrl = "") {
   }
 }
 
-const searchButton = document.getElementById("searchButton");
-const searchPanel = document.getElementById("searchPanel");
-const matchSearchInput = document.getElementById("matchSearchInput");
-const clearSearchButton = document.getElementById("clearSearchButton");
-
-searchButton.addEventListener("click", () => {
-  searchPanel.hidden = !searchPanel.hidden;
-  searchButton.setAttribute("aria-expanded", String(!searchPanel.hidden));
-
-  if (!searchPanel.hidden) {
-    matchSearchInput.focus();
-  } else {
-    searchQuery = "";
-    matchSearchInput.value = "";
-    renderActiveListView();
-  }
-});
-
-matchSearchInput.addEventListener("input", () => {
-  searchQuery = matchSearchInput.value.trim().toLowerCase();
-  renderActiveListView();
-});
-
-clearSearchButton.addEventListener("click", () => {
-  matchSearchInput.value = "";
-  searchQuery = "";
-  renderActiveListView();
-  matchSearchInput.focus();
-});
-
-const loadedLogoUrlCache = new Set();
-const failedLogoUrlCache = new Set();
-
-function replaceImgWithInitials(img) {
-  const fallback = document.createElement("span");
-  const sizeClasses = [...img.classList].filter(c => c === "team-logo" || c.startsWith("team-logo--"));
-  fallback.className = [...sizeClasses, "is-initials"].join(" ");
-  if (img.alt) {
-    fallback.setAttribute("aria-label", img.alt.replace(/\s+(?:flag|logo)$/i, ""));
-  } else {
-    fallback.setAttribute("aria-hidden", "true");
-  }
-  fallback.textContent = img.dataset.fallback || "TM";
-  img.replaceWith(fallback);
-}
-
-document.addEventListener("load", event => {
-  const img = event.target;
-  if (!(img instanceof HTMLImageElement) || !img.classList.contains("team-logo")) return;
-  const rawSrc = img.getAttribute("src") || "";
-  if (rawSrc) loadedLogoUrlCache.add(rawSrc);
-  if (img.src) loadedLogoUrlCache.add(img.src);
-}, true);
-
-document.addEventListener("error", event => {
-  const img = event.target;
-  if (!(img instanceof HTMLImageElement) || !img.dataset.fallback) return;
-  const rawSrc = img.getAttribute("src") || "";
-  if (rawSrc) failedLogoUrlCache.add(rawSrc);
-  if (img.src) failedLogoUrlCache.add(img.src);
-
-  const localFallback = img.dataset.localFallback || "";
-  if (localFallback && !failedLogoUrlCache.has(localFallback)) {
-    img.removeAttribute("data-local-fallback");
-    if (img.dataset.localKind === "flag") {
-      img.classList.remove("is-crest");
-      img.classList.add("is-flag");
-    } else {
-      img.classList.remove("is-flag");
-      img.classList.add("is-crest");
-    }
-    img.src = localFallback;
-    return;
-  }
-
-  replaceImgWithInitials(img);
-}, true);
-
-
-function getMatchKind(status = "", title = "") {
-  const statusText = String(status).toLowerCase().trim();
-  const titleText = String(title).toLowerCase();
-
-  // Completed matches based on explicit match status
-  if (
-    ["completed", "complete", "finished", "result"].includes(statusText) ||
-    statusText.includes("complete") ||
-    statusText.includes(" won") ||
-    statusText.includes("draw") ||
-    statusText.includes("abandon") ||
-    statusText.includes("no result") ||
-    statusText.includes("match over")
-  ) {
-    return "Completed";
-  }
-
-  // Live matches (takes priority over "Complete" in title unless status is completed)
-  if (
-    statusText.includes("live") ||
-    statusText.includes("innings") ||
-    statusText.includes("batting") ||
-    statusText.includes("opt to") ||
-    statusText.includes("need ") ||
-    statusText.includes("require") ||
-    statusText.includes("trail by") ||
-    statusText.includes("lead by") ||
-    /\b(stumps|tea|lunch|drinks|innings break)\b/.test(statusText)
-  ) {
-    return "Live";
-  }
-
-  // Fallback completed check from title when status is not explicitly Live/Completed
-  if (
-    titleText.includes(" won") ||
-    titleText.includes("draw") ||
-    titleText.includes("abandon") ||
-    titleText.includes("no result") ||
-    titleText.includes("match over") ||
-    titleText.includes("complete")
-  ) {
-    return "Completed";
-  }
-
-  return "Upcoming";
-}
-
-function escapeHTML(value = "") {
-  return String(value).replace(/[&<>"']/g, char => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#039;"
-  })[char]);
-}
-
-const completedCardCache = new Map();
-
-function normalizeTeamToken(value = "") {
-  return String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-function normalizeTeamLookupKey(value = "") {
-  return String(value)
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
+// ===== TEAM IDENTITY REGISTRY & CIRCULAR BADGES =====
 const TEAM_IDENTITY_REGISTRY = [
-  // ===== INTERNATIONAL TEAMS IN / SUPPORTED BY FEED =====
   { canonicalName: "India", shortCode: "IND", aliases: ["India", "India Men", "IND"], category: "international", countryCode: "in", assetPath: "assets/flags/in.svg", strictShortMatch: true },
   { canonicalName: "India Women", shortCode: "INDW", aliases: ["India Women", "India W", "INDW", "IND W"], category: "international", countryCode: "in", assetPath: "assets/flags/in.svg", strictShortMatch: true },
   { canonicalName: "India A", shortCode: "INDA", aliases: ["India A", "INDA", "IND A"], category: "international", countryCode: "in", assetPath: "assets/flags/in.svg", strictShortMatch: true },
@@ -371,7 +401,7 @@ const TEAM_IDENTITY_REGISTRY = [
   { canonicalName: "United States", shortCode: "USA", aliases: ["United States", "United States of America", "USA", "US"], category: "international", countryCode: "us", assetPath: "assets/flags/us.svg", strictShortMatch: true },
   { canonicalName: "United Arab Emirates", shortCode: "UAE", aliases: ["United Arab Emirates", "UAE"], category: "international", countryCode: "ae", assetPath: "assets/flags/ae.svg", strictShortMatch: true },
   { canonicalName: "Nepal", shortCode: "NEP", aliases: ["Nepal", "NEP"], category: "international", countryCode: "np", assetPath: "assets/flags/np.svg", strictShortMatch: true },
-  { canonicalName: "Nepal A", shortCode: "NEP A", aliases: ["Nepal A", "NEP A", "NEPA"], category: "international", countryCode: "np", assetPath: "assets/flags/np.svg", strictShortMatch: true },
+  { canonicalName: "Nepal A", shortCode: "NEPA", aliases: ["Nepal A", "NEP A", "NEPA"], category: "international", countryCode: "np", assetPath: "assets/flags/np.svg", strictShortMatch: true },
   { canonicalName: "Namibia", shortCode: "NAM", aliases: ["Namibia", "NAM"], category: "international", countryCode: "na", assetPath: "assets/flags/na.svg", strictShortMatch: true },
   { canonicalName: "Uganda", shortCode: "UGA", aliases: ["Uganda", "UGA"], category: "international", countryCode: "ug", assetPath: "assets/flags/ug.svg", strictShortMatch: true },
   { canonicalName: "Italy", shortCode: "ITA", aliases: ["Italy", "ITA"], category: "international", countryCode: "it", assetPath: "assets/flags/it.svg", strictShortMatch: true },
@@ -391,35 +421,26 @@ const TEAM_IDENTITY_REGISTRY = [
   { canonicalName: "Guernsey", shortCode: "GGY", aliases: ["Guernsey", "GGY"], category: "international", countryCode: "gg", assetPath: "assets/flags/gg.svg", strictShortMatch: true },
   { canonicalName: "Bermuda", shortCode: "BMU", aliases: ["Bermuda", "BMU", "BER"], category: "international", countryCode: "bm", assetPath: "assets/flags/bm.svg", strictShortMatch: true },
 
-  // ===== VERIFIED FRANCHISE & DOMESTIC TEAMS =====
-  // ILT20
+  // Franchise & Domestic
   { canonicalName: "Abu Dhabi Knight Riders", shortCode: "ADKR", aliases: ["Abu Dhabi Knight Riders"], category: "franchise", countryCode: "", assetPath: "assets/logos/adkr.svg", strictShortMatch: true },
   { canonicalName: "Gulf Giants", shortCode: "GG", aliases: ["Gulf Giants"], category: "franchise", countryCode: "", assetPath: "assets/logos/gulf-giants.svg", strictShortMatch: false },
   { canonicalName: "MI Emirates", shortCode: "MIE", aliases: ["MI Emirates", "Mumbai Indians Emirates"], category: "franchise", countryCode: "", assetPath: "assets/logos/mi-emirates.svg", strictShortMatch: true },
   { canonicalName: "Sharjah Warriorz", shortCode: "SW", aliases: ["Sharjah Warriorz", "Sharjah Wariorz", "Sharjah Warriors"], category: "franchise", countryCode: "", assetPath: "assets/logos/sharjah-warriorz.png", strictShortMatch: true },
-
-  // BBL / WBBL
   { canonicalName: "Perth Scorchers Women", shortCode: "PRSW", aliases: ["Perth Scorchers Women", "Perth Scorchers W"], category: "franchise", countryCode: "", assetPath: "assets/logos/perth-scorchers.svg", strictShortMatch: true },
   { canonicalName: "Perth Scorchers", shortCode: "PRS", aliases: ["Perth Scorchers"], category: "franchise", countryCode: "", assetPath: "assets/logos/perth-scorchers.svg", strictShortMatch: true },
   { canonicalName: "Brisbane Heat Women", shortCode: "BRHW", aliases: ["Brisbane Heat Women", "Brisbane Heat W"], category: "franchise", countryCode: "", assetPath: "assets/logos/brisbane-heat.svg", strictShortMatch: true },
   { canonicalName: "Brisbane Heat", shortCode: "BRH", aliases: ["Brisbane Heat"], category: "franchise", countryCode: "", assetPath: "assets/logos/brisbane-heat.svg", strictShortMatch: true },
   { canonicalName: "Sydney Sixers Women", shortCode: "SYSW", aliases: ["Sydney Sixers Women", "Sydney Sixers W"], category: "franchise", countryCode: "", assetPath: "assets/logos/sydney-sixers.svg", strictShortMatch: true },
   { canonicalName: "Sydney Sixers", shortCode: "SYS", aliases: ["Sydney Sixers"], category: "franchise", countryCode: "", assetPath: "assets/logos/sydney-sixers.svg", strictShortMatch: true },
-
-  // Australian State Domestic (Sheffield Shield)
   { canonicalName: "New South Wales", shortCode: "NSW", aliases: ["New South Wales", "New South Wales Blues"], category: "domestic", countryCode: "", assetPath: "assets/logos/nsw.png", strictShortMatch: true },
   { canonicalName: "Western Australia", shortCode: "WA", aliases: ["Western Australia", "Western Warriors"], category: "domestic", countryCode: "", assetPath: "assets/logos/western-australia.png", strictShortMatch: true },
   { canonicalName: "Victoria", shortCode: "VIC", aliases: ["Victoria", "Victoria Men"], category: "domestic", countryCode: "", assetPath: "assets/logos/victoria.svg", strictShortMatch: true },
   { canonicalName: "Queensland", shortCode: "QL", aliases: ["Queensland", "Quensland", "Queensland Bulls"], category: "domestic", countryCode: "", assetPath: "assets/logos/queensland.svg", strictShortMatch: true },
   { canonicalName: "South Australia", shortCode: "SAUS", aliases: ["South Australia", "South Australia Redbacks"], category: "domestic", countryCode: "", assetPath: "assets/logos/south-australia.webp", strictShortMatch: true },
   { canonicalName: "Tasmania", shortCode: "TAS", aliases: ["Tasmania", "Tasmanian Tigers"], category: "domestic", countryCode: "", assetPath: "assets/logos/tasmania.png", strictShortMatch: true },
-
-  // South African Domestic
   { canonicalName: "Dolphins", shortCode: "DOL", aliases: ["Dolphins", "Hollywoodbets Dolphins", "KwaZulu-Natal Dolphins"], category: "domestic", countryCode: "", assetPath: "assets/logos/dolphins.svg", strictShortMatch: true },
   { canonicalName: "Warriors", shortCode: "WAR", aliases: ["Warriors", "Wariors", "Eastern Province Warriors"], category: "domestic", countryCode: "", assetPath: "assets/logos/warriors.svg", strictShortMatch: false },
   { canonicalName: "Lions", shortCode: "LIONS", aliases: ["Lions", "DP World Lions", "Highveld Lions"], category: "domestic", countryCode: "", assetPath: "assets/logos/lions-sa.jpg", strictShortMatch: false },
-
-  // Indian State Domestic (Syed Mushtaq Ali Trophy / Ranji)
   { canonicalName: "Mumbai", shortCode: "MUM", aliases: ["Mumbai", "Mumbai Cricket Team"], category: "domestic", countryCode: "", assetPath: "assets/logos/mumbai.svg", strictShortMatch: false },
   { canonicalName: "Delhi", shortCode: "DEL", aliases: ["Delhi", "Delhi Cricket Team"], category: "domestic", countryCode: "", assetPath: "assets/logos/delhi.png", strictShortMatch: false },
   { canonicalName: "Punjab", shortCode: "PUN", aliases: ["Punjab", "Punjab Cricket Team"], category: "domestic", countryCode: "", assetPath: "assets/logos/punjab.png", strictShortMatch: false },
@@ -464,15 +485,15 @@ const resolvedTeamIdentityCache = new Map();
 
 function isValidTeamImageUrl(url) {
   const clean = String(url || "").trim();
-  if (!clean) return false;
-  return /^(?:https?:\/\/|\/|assets\/)/i.test(clean);
+  return Boolean(clean && /^(?:https?:\/\/|\/|assets\/)/i.test(clean));
 }
 
 function getTeamShortName(name = "", teamDetail = {}) {
   const explicitShort = String(teamDetail?.short_name || "").trim();
   if (explicitShort) return explicitShort.toUpperCase();
 
-  const nameLookup = TEAM_BY_NORMALIZED_NAME.get(normalizeTeamLookupKey(name)) ||
+  const nameLookup =
+    TEAM_BY_NORMALIZED_NAME.get(normalizeTeamLookupKey(name)) ||
     TEAM_BY_NORMALIZED_NAME.get(normalizeTeamToken(name));
   if (nameLookup?.shortCode) return nameLookup.shortCode.toUpperCase();
 
@@ -483,11 +504,7 @@ function getTeamShortName(name = "", teamDetail = {}) {
     .filter(Boolean);
   if (!words.length) return "TM";
   if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
-  return words.map(word => word[0]).join("").slice(0, 5).toUpperCase();
-}
-
-function getTeamBadgeText(name = "", teamDetail = {}) {
-  return getTeamShortName(name, teamDetail).slice(0, 5);
+  return words.map(word => word[0]).join("").slice(0, 4).toUpperCase();
 }
 
 function resolveTeamIdentity(teamName = "", teamDetail = {}) {
@@ -509,7 +526,7 @@ function resolveTeamIdentity(teamName = "", teamDetail = {}) {
 
     const displayName = entry?.canonicalName || rawName || rawShort || "Team";
     const shortName = rawShort ? rawShort.toUpperCase() : (entry?.shortCode || getTeamShortName(displayName, teamDetail));
-    const badgeText = shortName.slice(0, 5);
+    const badgeText = shortName.slice(0, 4);
     const localAssetPath = entry?.assetPath || "";
     const localAssetKind = localAssetPath ? (entry?.category === "international" ? "flag" : "logo") : "";
 
@@ -518,17 +535,16 @@ function resolveTeamIdentity(teamName = "", teamDetail = {}) {
       displayName,
       shortName,
       badgeText,
-      category: entry?.category || "unknown",
+      category: entry?.category || (/women|\bw\b/i.test(displayName) ? "women" : "domestic"),
+      isWomen: /\bwomen\b|\bw\b$/i.test(displayName) || /women/i.test(shortName),
       countryCode: entry?.countryCode || "",
       apiLogo,
       localAssetPath,
-      localAssetKind,
-      matchedRegistry: Boolean(entry)
+      localAssetKind
     };
     resolvedTeamIdentityCache.set(cacheKey, base);
   }
 
-  // Resolution priority: 1) API logo (if not failed), 2) Verified local flag/logo (if not failed), 3) Initials fallback
   let src = "";
   let assetKind = "initials";
   let localFallback = "";
@@ -555,27 +571,103 @@ function resolveTeamIdentity(teamName = "", teamDetail = {}) {
   };
 }
 
-function renderTeamLogoMarkup(teamName = "", teamDetail = {}, options = {}) {
-  const { size = "md", extraClass = "", decorative = false } = options;
+function renderTeamBadgeMarkup(teamName = "", teamDetail = {}, options = {}) {
+  const { size = "sm", blue = false, extraClass = "" } = options;
   const identity = resolveTeamIdentity(teamName, teamDetail);
-  const sizeClass = size && size !== "md" ? ` team-logo--${size}` : "";
+  const sizeCls = size === "l" ? " l" : size === "xl" ? " xl" : size === "mc" ? " mc" : "";
+  const blueCls = blue ? " b" : "";
   const extra = extraClass ? ` ${extraClass}` : "";
 
   if (identity.src) {
-    const kindClass = identity.assetKind === "flag" ? " is-flag" : " is-crest";
-    const altText = decorative
-      ? ""
-      : `${identity.displayName} ${identity.assetKind === "flag" ? "flag" : "logo"}`;
+    const isFlag = identity.assetKind === "flag";
+    const wrapFlagCls = isFlag ? " is-flag-wrap" : "";
+    const imgCls = isFlag ? "is-flag" : "is-crest";
     const backupAttrs = identity.localFallback
       ? ` data-local-fallback="${escapeHTML(identity.localFallback)}" data-local-kind="${escapeHTML(identity.localKind)}"`
       : "";
-    return `<img class="team-logo${sizeClass}${kindClass}${extra}" src="${escapeHTML(identity.src)}" alt="${escapeHTML(altText)}" loading="eager" decoding="async" referrerpolicy="no-referrer" data-fallback="${escapeHTML(identity.badgeText)}"${backupAttrs}${decorative ? ' aria-hidden="true"' : ""}>`;
+    return `<span class="lg${sizeCls}${blueCls}${extra} has-media${wrapFlagCls}" title="${escapeHTML(identity.displayName)}"><img class="lg-img ${imgCls}" src="${escapeHTML(identity.src)}" alt="${escapeHTML(identity.displayName)}" loading="eager" decoding="async" referrerpolicy="no-referrer" data-fallback="${escapeHTML(identity.badgeText)}"${backupAttrs}></span>`;
   }
 
-  const labelAttr = decorative
-    ? 'aria-hidden="true"'
-    : `aria-label="${escapeHTML(identity.displayName)}"`;
-  return `<span class="team-logo${sizeClass} is-initials${extra}" ${labelAttr}>${escapeHTML(identity.badgeText)}</span>`;
+  return `<span class="lg${sizeCls}${blueCls}${extra}" title="${escapeHTML(identity.displayName)}">${escapeHTML(identity.badgeText)}</span>`;
+}
+
+document.addEventListener("load", event => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !img.classList.contains("lg-img")) return;
+  const rawSrc = img.getAttribute("src") || "";
+  if (rawSrc) loadedLogoUrlCache.add(rawSrc);
+  if (img.src) loadedLogoUrlCache.add(img.src);
+}, true);
+
+document.addEventListener("error", event => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !img.dataset.fallback) return;
+  const rawSrc = img.getAttribute("src") || "";
+  if (rawSrc) failedLogoUrlCache.add(rawSrc);
+  if (img.src) failedLogoUrlCache.add(img.src);
+
+  const localFallback = img.dataset.localFallback || "";
+  if (localFallback && !failedLogoUrlCache.has(localFallback)) {
+    img.removeAttribute("data-local-fallback");
+    const isFlag = img.dataset.localKind === "flag";
+    img.classList.toggle("is-flag", isFlag);
+    img.classList.toggle("is-crest", !isFlag);
+    const parent = img.parentElement;
+    if (parent) parent.classList.toggle("is-flag-wrap", isFlag);
+    img.src = localFallback;
+    return;
+  }
+
+  const parent = img.parentElement;
+  if (parent && parent.classList.contains("lg")) {
+    parent.classList.remove("has-media", "is-flag-wrap");
+    parent.textContent = img.dataset.fallback || "TM";
+  }
+}, true);
+
+// ===== MATCH CLASSIFICATION & PARSING HELPERS =====
+function getMatchKind(status = "", title = "") {
+  const statusText = String(status).toLowerCase().trim();
+  const titleText = String(title).toLowerCase();
+
+  if (
+    ["completed", "complete", "finished", "result"].includes(statusText) ||
+    statusText.includes("complete") ||
+    statusText.includes(" won") ||
+    statusText.includes("draw") ||
+    statusText.includes("abandon") ||
+    statusText.includes("no result") ||
+    statusText.includes("match over")
+  ) {
+    return "Completed";
+  }
+
+  if (
+    statusText.includes("live") ||
+    statusText.includes("innings") ||
+    statusText.includes("batting") ||
+    statusText.includes("opt to") ||
+    statusText.includes("need ") ||
+    statusText.includes("require") ||
+    statusText.includes("trail by") ||
+    statusText.includes("lead by") ||
+    /\b(stumps|tea|lunch|drinks|innings break)\b/.test(statusText)
+  ) {
+    return "Live";
+  }
+
+  if (
+    titleText.includes(" won") ||
+    titleText.includes("draw") ||
+    titleText.includes("abandon") ||
+    titleText.includes("no result") ||
+    titleText.includes("match over") ||
+    titleText.includes("complete")
+  ) {
+    return "Completed";
+  }
+
+  return "Upcoming";
 }
 
 function parseMatchHeaderMeta(match = {}) {
@@ -584,13 +676,13 @@ function parseMatchHeaderMeta(match = {}) {
 
   const vsComma = title.match(/^.+?\svs\s.+?,\s*(.+?)(?:\s*[-–|]\s*(.+))?$/i);
   if (vsComma) {
-    const matchInfo = vsComma[1].trim();
-    return series ? `${series} · ${matchInfo}` : matchInfo;
+    const matchInfo = vsComma[1].replace(/\s*[-–|]\s*.*$/, "").trim();
+    return matchInfo || series || "Cricket Match";
   }
 
   const fmtMatch = title.match(/^(T20I|T20|ODI|Test)(?=[A-Z])/);
   if (fmtMatch) {
-    return series ? `${series} · ${fmtMatch[1]}` : `${fmtMatch[1]} Match`;
+    return series ? `${fmtMatch[1]} · ${series}` : fmtMatch[1];
   }
 
   return series || "Cricket Match";
@@ -620,10 +712,7 @@ function extractSeriesLabel(match = {}) {
   }
 
   const fmtMatch = title.match(/^(T20I|T20|ODI|Test)(?=[A-Z])/);
-  if (fmtMatch) {
-    return `${fmtMatch[1]} Matches`;
-  }
-
+  if (fmtMatch) return `${fmtMatch[1]} Matches`;
   if (/\bT20I\b/i.test(title)) return "T20I Fixtures";
   if (/\bODI\b/i.test(title)) return "ODI Fixtures";
   if (/\bTest\b/i.test(title)) return "Test Matches";
@@ -639,7 +728,7 @@ function formatParsedScoreBlock(raw = "") {
   if (singleInnings) {
     return {
       score: singleInnings[1].replace("-", "/"),
-      overs: `${singleInnings[2].trim()} ov`
+      overs: singleInnings[2].trim()
     };
   }
 
@@ -689,17 +778,166 @@ function parseCompletedTitle(match = {}) {
   return { scoreByShort: null, resultText: "Match completed" };
 }
 
+function getUserLocalTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+function parseClockTimeToMinutes(rawTime = "") {
+  const m12 = String(rawTime || "").trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let h = Number(m12[1]);
+    const min = Number(m12[2]);
+    const meridiem = m12[3].toUpperCase();
+    if (h === 12) h = meridiem === "AM" ? 0 : 12;
+    else if (meridiem === "PM") h += 12;
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) return h * 60 + min;
+  }
+  const m24 = String(rawTime || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (m24) {
+    const h = Number(m24[1]);
+    const min = Number(m24[2]);
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) return h * 60 + min;
+  }
+  return null;
+}
+
+function formatYmdInTimeZone(dateObj, timeZone) {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      ...(timeZone ? { timeZone } : {})
+    });
+    return fmt.format(dateObj);
+  } catch {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+}
+
+function formatTime12HourClean(dateObj, timeZone) {
+  try {
+    const fmt = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+      ...(timeZone ? { timeZone } : {})
+    });
+    return fmt.format(dateObj).replace(/\b(am|pm)\b/gi, m => m.toUpperCase());
+  } catch {
+    try {
+      return dateObj.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true })
+        .replace(/\b(am|pm)\b/gi, m => m.toUpperCase());
+    } catch {
+      return "";
+    }
+  }
+}
+
 function formatUpcomingTiming(match = {}) {
   const dateText = String(match.date || match.match_date || "").trim();
   const startTime = String(match.start_time || "").trim();
-  const cleanTime = startTime
-    ? startTime.split(",").map(part => part.trim()).filter(Boolean).join(" · ")
+  const userTz = getUserLocalTimeZone();
+
+  let utcMinutes = null;
+  const gmtMatch = startTime.match(/(\d{1,2}:\d{2}(?:\s*[AP]M)?)\s*(?:GMT|UTC)\b/i);
+  if (gmtMatch) {
+    utcMinutes = parseClockTimeToMinutes(gmtMatch[1]);
+  }
+  if (utcMinutes === null) {
+    const istMatch = startTime.match(/(\d{1,2}:\d{2}(?:\s*[AP]M)?)\s*IST\b/i);
+    if (istMatch) {
+      const istMin = parseClockTimeToMinutes(istMatch[1]);
+      if (istMin !== null) {
+        utcMinutes = (istMin - 330 + 1440) % 1440;
+      }
+    }
+  }
+
+  let utcTimestamp = null;
+  const numericTs = Number(match.start_timestamp || match.timestamp || 0);
+  if (Number.isFinite(numericTs) && numericTs > 1000000000) {
+    utcTimestamp = numericTs > 1e12 ? numericTs : numericTs * 1000;
+  } else if (utcMinutes !== null) {
+    const now = new Date();
+    let y = now.getUTCFullYear();
+    let m = now.getUTCMonth();
+    let d = now.getUTCDate();
+    if (dateText) {
+      const parsedDate = Date.parse(dateText);
+      if (Number.isFinite(parsedDate)) {
+        const ref = new Date(parsedDate);
+        y = ref.getUTCFullYear();
+        m = ref.getUTCMonth();
+        d = ref.getUTCDate();
+      }
+    }
+    const utcHour = Math.floor(utcMinutes / 60);
+    const utcMin = utcMinutes % 60;
+    utcTimestamp = Date.UTC(y, m, d, utcHour, utcMin, 0, 0);
+  }
+
+  if (utcTimestamp !== null) {
+    const dt = new Date(utcTimestamp);
+    const localTimeStr = formatTime12HourClean(dt, userTz);
+    const utcYmd = formatYmdInTimeZone(dt, "UTC");
+    const localYmd = formatYmdInTimeZone(dt, userTz);
+    let dateShiftLabel = "";
+    let formattedLocalDate = dateText;
+
+    if (localYmd !== utcYmd) {
+      dateShiftLabel = localYmd > utcYmd ? "Next day" : "Prev day";
+    }
+    if (dateText && Number.isFinite(Date.parse(dateText))) {
+      try {
+        formattedLocalDate = new Intl.DateTimeFormat(undefined, {
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+          ...(userTz ? { timeZone: userTz } : {})
+        }).format(dt);
+      } catch {
+        formattedLocalDate = dateText;
+      }
+    }
+
+    const displayDate = formattedLocalDate || dateShiftLabel || "Upcoming";
+    const parts = [{ value: localTimeStr || "TBA", zone: "" }];
+    const combined = [formattedLocalDate || dateShiftLabel, localTimeStr].filter(Boolean).join(" · ");
+
+    return {
+      date: displayDate,
+      dateShiftLabel,
+      hasExplicitDate: Boolean(formattedLocalDate),
+      time: localTimeStr || "TBA",
+      combined: combined || localTimeStr || "Schedule to be announced",
+      parts
+    };
+  }
+
+  // Safe fallback if no GMT/IST/timestamp can be parsed
+  const localOnlyMatch = startTime.match(/(\d{1,2}:\d{2}(?:\s*[AP]M)?)(?:\s*LOCAL)?/i);
+  const fallbackTime = localOnlyMatch
+    ? localOnlyMatch[1].trim().replace(/\b(am|pm)\b/gi, m => m.toUpperCase())
     : "";
 
-  if (dateText && cleanTime) return `${dateText} · ${cleanTime}`;
-  if (dateText) return dateText;
-  if (cleanTime) return cleanTime;
-  return "Schedule to be announced";
+  if (dateText && fallbackTime) {
+    return { date: dateText, dateShiftLabel: "", hasExplicitDate: true, time: fallbackTime, combined: `${dateText} · ${fallbackTime}`, parts: [{ value: fallbackTime, zone: "" }] };
+  }
+  if (dateText) {
+    return { date: dateText, dateShiftLabel: "", hasExplicitDate: true, time: "", combined: dateText, parts: [] };
+  }
+  if (fallbackTime) {
+    return { date: "Upcoming", dateShiftLabel: "", hasExplicitDate: false, time: fallbackTime, combined: fallbackTime, parts: [{ value: fallbackTime, zone: "" }] };
+  }
+  return { date: "Upcoming", dateShiftLabel: "", hasExplicitDate: false, time: "TBA", combined: "Schedule to be announced", parts: [] };
 }
 
 function findTeamIndexForInnings(inningsTeam, teams, teamDetails) {
@@ -733,9 +971,7 @@ function buildInningsScoreData(match, data) {
     : (Array.isArray(match?.team_details) ? match.team_details : []);
 
   const innings = Array.isArray(data.innings) ? data.innings : [];
-  const orderedInnings = [...innings].sort(
-    (a, b) => Number(a.innings || 0) - Number(b.innings || 0)
-  );
+  const orderedInnings = [...innings].sort((a, b) => Number(a.innings || 0) - Number(b.innings || 0));
 
   const hasCurrentScore = Boolean(
     data.current_score &&
@@ -744,9 +980,7 @@ function buildInningsScoreData(match, data) {
       data.current_score.team)
   );
 
-  if (!orderedInnings.length && !hasCurrentScore) {
-    return null;
-  }
+  if (!orderedInnings.length && !hasCurrentScore) return null;
 
   const inningsList = orderedInnings.length ? orderedInnings : [data.current_score];
   const teamScores = [null, null];
@@ -762,7 +996,7 @@ function buildInningsScoreData(match, data) {
         ? `${inn.runs ?? "—"}/${inn.wickets}`
         : `${inn.runs ?? "—"}`;
       const oversText = inn.overs !== undefined && inn.overs !== null
-        ? `${inn.overs} ov`
+        ? String(inn.overs)
         : "";
       const entry = {
         score: scoreText,
@@ -790,1075 +1024,16 @@ function buildInningsScoreData(match, data) {
 
   const latest = inningsList[inningsList.length - 1] || {};
   const statusText = String(data.status || "").trim();
-  const isChase = /\b(need|require|trail by|lead by)\b/i.test(statusText);
 
   return {
     teamScores,
     currentInningsTeamIndex,
     runRate: latest.run_rate ?? data.run_rate ?? null,
-    statusText,
-    isChase
+    statusText
   };
 }
 
-function renderTeamRow(teamName, teamDetail = {}, scoreObj = null, options = {}) {
-  const { isBatting = false, emptyLabel = "" } = options;
-  const identity = resolveTeamIdentity(teamName, teamDetail);
-  const fullName = identity.displayName;
-  const shortName = identity.shortName;
-  const showSubtitle = Boolean(fullName && normalizeTeamToken(fullName) !== normalizeTeamToken(shortName));
-
-  return `
-    <div class="team-row ${isBatting ? "is-batting" : ""}">
-      ${renderTeamLogoMarkup(fullName, teamDetail, { size: "md" })}
-      <div class="team-label-wrap">
-        <span class="team-name" title="${escapeHTML(fullName)}">${escapeHTML(shortName)}</span>
-        ${showSubtitle ? `<span class="team-full-sub" title="${escapeHTML(fullName)}">${escapeHTML(fullName)}</span>` : ""}
-      </div>
-      <div class="team-score-col">
-        ${scoreObj
-          ? `<strong class="team-score">${escapeHTML(scoreObj.score)}</strong>${scoreObj.overs ? `<span class="team-overs">(${escapeHTML(scoreObj.overs)})</span>` : ""}`
-          : (emptyLabel ? `<span class="team-score-empty">${escapeHTML(emptyLabel)}</span>` : "")}
-        ${isBatting ? '<span class="batting-marker" aria-label="Batting">*</span>' : ""}
-      </div>
-    </div>`;
-}
-
-function renderMatchTeamsMarkup(match, kind, liveScoreData = null, completedData = null) {
-  const teams = Array.isArray(match.teams) ? match.teams : [];
-  const teamDetails = Array.isArray(match.team_details) ? match.team_details : [];
-  const hasTeams = teams.length >= 2 || teamDetails.length >= 2;
-
-  if (!hasTeams) {
-    const fallbackTitle = String(match.title || "Match details").replace(/\s*[-–|]\s*(Live|Upcoming|Finished|Completed)\s*$/i, "");
-    return `<div class="match-title-fallback">${escapeHTML(fallbackTitle)}</div>`;
-  }
-
-  const firstName = teams[0] || teamDetails[0]?.name || "Team 1";
-  const secondName = teams[1] || teamDetails[1]?.name || "Team 2";
-
-  if (kind === "Live") {
-    const scoreData = liveScoreData;
-    const t0Score = scoreData?.teamScores?.[0] || null;
-    const t1Score = scoreData?.teamScores?.[1] || null;
-    const pendingText = scoreData === undefined ? "Loading..." : (scoreData ? "Yet to bat" : "—");
-    const isT0Batting = scoreData?.currentInningsTeamIndex === 0;
-    const isT1Batting = scoreData?.currentInningsTeamIndex === 1;
-
-    return [
-      renderTeamRow(firstName, teamDetails[0], t0Score, {
-        isBatting: isT0Batting,
-        emptyLabel: pendingText
-      }),
-      renderTeamRow(secondName, teamDetails[1], t1Score, {
-        isBatting: isT1Batting,
-        emptyLabel: pendingText
-      })
-    ].join("");
-  }
-
-  if (kind === "Completed") {
-    const detailScores = completedData?.teamScores || null;
-    const parsed = parseCompletedTitle(match);
-    const short0 = normalizeTeamToken(teamDetails[0]?.short_name || "");
-    const short1 = normalizeTeamToken(teamDetails[1]?.short_name || "");
-    const t0Score = detailScores?.[0] || (parsed.scoreByShort && short0 ? parsed.scoreByShort[short0] : null);
-    const t1Score = detailScores?.[1] || (parsed.scoreByShort && short1 ? parsed.scoreByShort[short1] : null);
-
-    return [
-      renderTeamRow(firstName, teamDetails[0], t0Score),
-      renderTeamRow(secondName, teamDetails[1], t1Score)
-    ].join("");
-  }
-
-  return [
-    renderTeamRow(firstName, teamDetails[0], null),
-    renderTeamRow(secondName, teamDetails[1], null)
-  ].join("");
-}
-
-function renderMatchFooterMarkup(match, kind, liveScoreData = null, completedData = null) {
-  if (kind === "Live") {
-    let statusHtml = '<span class="match-status-note">Loading live score...</span>';
-    if (liveScoreData === null) {
-      statusHtml = '<span class="match-status-note">Live score awaiting first delivery</span>';
-    } else if (liveScoreData && liveScoreData.unavailable) {
-      statusHtml = '<span class="match-status-note">Live score temporarily unavailable</span>';
-    } else if (liveScoreData) {
-      const parts = [];
-      if (liveScoreData.statusText) {
-        parts.push(liveScoreData.statusText);
-      }
-      if (liveScoreData.runRate !== null && liveScoreData.runRate !== undefined && liveScoreData.runRate !== "") {
-        parts.push(`CRR ${liveScoreData.runRate}`);
-      }
-      const noteText = parts.join(" · ") || "Match in progress";
-      const noteClass = liveScoreData.isChase ? "match-status-note is-chase" : "match-status-note is-live-note";
-      statusHtml = `<span class="${noteClass}">${escapeHTML(noteText)}</span>`;
-    }
-
-    return `${statusHtml}<span class="card-chevron" aria-hidden="true">›</span>`;
-  }
-
-  if (kind === "Completed") {
-    const parsed = parseCompletedTitle(match);
-    const resultText = completedData?.statusText || parsed.resultText || "Match completed";
-    return `<span class="match-status-note is-result-note">${escapeHTML(resultText)}</span><span class="card-chevron" aria-hidden="true">›</span>`;
-  }
-
-  const timingText = formatUpcomingTiming(match);
-  return `<span class="match-status-note is-upcoming-note">${escapeHTML(timingText)}</span><span class="card-chevron" aria-hidden="true">›</span>`;
-}
-
-function getLoadingSkeletonMarkup(count = 4) {
-  return Array.from({ length: count }, () => '<div class="loading-skeleton" aria-hidden="true"></div>').join("");
-}
-
-function updateMatchTabsUI(filterValue) {
-  const tabsWrap = document.querySelector(".match-tabs");
-  const buttons = [...document.querySelectorAll(".match-tabs [data-filter]")];
-  let activeIndex = 0;
-
-  buttons.forEach((button, index) => {
-    const isActive = button.dataset.filter === filterValue;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-pressed", String(isActive));
-    if (isActive) activeIndex = index;
-  });
-
-  if (tabsWrap) {
-    tabsWrap.style.setProperty("--tab-index", String(activeIndex));
-  }
-}
-
-function matchesSearchQuery(match = {}) {
-  if (!searchQuery) return true;
-  const teams = Array.isArray(match.teams) ? match.teams : [];
-  const teamDetails = Array.isArray(match.team_details) ? match.team_details : [];
-  const shortNames = teamDetails.map(detail => detail?.short_name || "");
-  const searchableText = [
-    match.title,
-    match.status,
-    match.series,
-    match.series_name,
-    extractSeriesLabel(match),
-    ...teams,
-    ...shortNames
-  ].join(" ").toLowerCase();
-  return searchableText.includes(searchQuery);
-}
-
-function renderMatchCardMarkup(match) {
-  const key = String(match.id);
-  const kind = getMatchKind(match.status, match.title);
-  const headerMeta = parseMatchHeaderMeta(match);
-  const liveScoreData = kind === "Live" ? (matchCardScoreCache.has(key) ? matchCardScoreCache.get(key) : undefined) : null;
-  const completedData = kind === "Completed" ? (completedCardCache.get(key) || null) : null;
-  const kindLabel = kind === "Completed" ? "Finished" : kind;
-  const kindClass = kind === "Live" ? "live-label" : kind === "Completed" ? "completed-label" : "upcoming-label";
-
-  return `
-    <article class="match-card match-card-${kind.toLowerCase()}" data-match-id="${Number(match.id)}" tabindex="0">
-      <div class="match-top">
-        <span class="match-heading" title="${escapeHTML(headerMeta)}">${escapeHTML(headerMeta)}</span>
-      </div>
-      <div class="match-card-body">
-        <div class="teams match-teams-rows" data-match-teams="${Number(match.id)}">
-          ${renderMatchTeamsMarkup(match, kind, liveScoreData, completedData)}
-        </div>
-        <div class="match-status-divider" aria-hidden="true"></div>
-        <div class="match-right-status">
-          <span class="match-kind-label ${kindClass}">${escapeHTML(kindLabel)}</span>
-        </div>
-      </div>
-      <div class="match-bottom match-footer-strip" data-match-footer="${Number(match.id)}">
-        ${renderMatchFooterMarkup(match, kind, liveScoreData, completedData)}
-      </div>
-    </article>`;
-}
-
-function bindMatchCards(container) {
-  if (!container) return;
-  container.querySelectorAll(".match-card").forEach(card => {
-    card.addEventListener("click", () => openMatch(card.dataset.matchId));
-    card.addEventListener("keydown", event => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openMatch(card.dataset.matchId);
-      }
-    });
-  });
-}
-
-function queueVisibleLiveCardFetches(matches = []) {
-  matches.forEach(match => {
-    const kind = getMatchKind(match.status, match.title);
-    const hasTeams = Array.isArray(match.teams) && match.teams.length >= 2;
-    const hasTeamDetails = Array.isArray(match.team_details) && match.team_details.length >= 2;
-    const needsTeamFallback = !hasTeams && !hasTeamDetails;
-    if (kind === "Live" || needsTeamFallback) {
-      loadMatchCardScore(match.id);
-    }
-  });
-}
-
-function renderFeaturedBoardMarkup(match, kind, liveScoreData = undefined, completedData = null) {
-  const teams = Array.isArray(match.teams) ? match.teams : [];
-  const teamDetails = Array.isArray(match.team_details) ? match.team_details : [];
-  const firstFull = teams[0] || teamDetails[0]?.name || "Team 1";
-  const secondFull = teams[1] || teamDetails[1]?.name || "Team 2";
-  const firstShort = getTeamShortName(firstFull, teamDetails[0]);
-  const secondShort = getTeamShortName(secondFull, teamDetails[1]);
-  const parsedCompleted = kind === "Completed" ? parseCompletedTitle(match) : null;
-
-  const resolveScore = idx => {
-    if (kind === "Live") {
-      return liveScoreData?.teamScores?.[idx] || null;
-    }
-    if (kind === "Completed") {
-      const shortTok = normalizeTeamToken(teamDetails[idx]?.short_name || "");
-      return completedData?.teamScores?.[idx] ||
-        (parsedCompleted?.scoreByShort && shortTok ? parsedCompleted.scoreByShort[shortTok] : null);
-    }
-    return null;
-  };
-
-  const renderSide = (idx, fullName, shortName, sideClass) => {
-    const detail = teamDetails[idx] || {};
-    const identity = resolveTeamIdentity(fullName, detail);
-    const score = resolveScore(idx);
-    const emptyText = kind === "Live"
-      ? (liveScoreData === undefined ? "Loading..." : (liveScoreData ? "Yet to bat" : "—"))
-      : (kind === "Upcoming" ? "Scheduled" : "—");
-
-    return `
-      <div class="featured-team-col ${sideClass}">
-        <div class="featured-team-id">
-          ${renderTeamLogoMarkup(identity.displayName, detail, { size: "md" })}
-          <span class="featured-team-short">${escapeHTML(identity.shortName)}</span>
-        </div>
-        <span class="featured-team-fullname" title="${escapeHTML(identity.displayName)}">${escapeHTML(identity.displayName)}</span>
-        ${score
-          ? `<div class="featured-score-line">
-              <strong class="featured-score-num">${escapeHTML(score.score)}</strong>
-              ${score.overs ? `<span class="featured-score-overs">(${escapeHTML(score.overs)})</span>` : ""}
-            </div>`
-          : `<span class="featured-score-empty">${escapeHTML(emptyText)}</span>`}
-      </div>`;
-  };
-
-  return `
-    ${renderSide(0, firstFull, firstShort, "is-left")}
-    <div class="featured-vs" aria-hidden="true">vs</div>
-    ${renderSide(1, secondFull, secondShort, "is-right")}`;
-}
-
-function getFeaturedFooterNoteText(match, kind, liveScoreData = undefined, completedData = null) {
-  if (kind === "Live") {
-    if (liveScoreData && !liveScoreData.unavailable) {
-      const parts = [];
-      if (liveScoreData.statusText) parts.push(liveScoreData.statusText);
-      if (liveScoreData.runRate !== null && liveScoreData.runRate !== undefined && liveScoreData.runRate !== "") {
-        parts.push(`CRR ${liveScoreData.runRate}`);
-      }
-      return parts.join(" · ") || "Match in progress";
-    }
-    return String(match.status || "Live match in progress");
-  }
-  if (kind === "Completed") {
-    const parsed = parseCompletedTitle(match);
-    return completedData?.statusText || parsed.resultText || "Match completed";
-  }
-  return formatUpcomingTiming(match);
-}
-
-function getSeriesGroups(matches = []) {
-  const groups = new Map();
-  matches.forEach(match => {
-    const label = extractSeriesLabel(match);
-    if (!groups.has(label)) {
-      groups.set(label, { label, matches: [], liveCount: 0 });
-    }
-    const group = groups.get(label);
-    group.matches.push(match);
-    if (getMatchKind(match.status, match.title) === "Live") {
-      group.liveCount += 1;
-    }
-  });
-
-  return [...groups.values()].sort((a, b) => {
-    if (b.liveCount !== a.liveCount) return b.liveCount - a.liveCount;
-    return b.matches.length - a.matches.length;
-  });
-}
-
-function renderHomeDashboard() {
-  if (!homeDashboard) return;
-
-  if (isLoadingMatches && !allMatches.length) {
-    homeDashboard.innerHTML = `
-      <div class="home-featured-skeleton loading-skeleton" aria-hidden="true"></div>
-      <div class="match-list">
-        ${getLoadingSkeletonMarkup(4)}
-      </div>`;
-    return;
-  }
-
-  const matchingList = allMatches.filter(matchesSearchQuery);
-  if (!matchingList.length) {
-    homeDashboard.innerHTML = `<div class="message-card">${searchQuery ? "No matches match your search query." : "No matches are currently available."}</div>`;
-    return;
-  }
-
-  const liveMatches = matchingList.filter(m => getMatchKind(m.status, m.title) === "Live");
-  const upcomingMatches = matchingList.filter(m => getMatchKind(m.status, m.title) === "Upcoming");
-  const completedMatches = matchingList.filter(m => getMatchKind(m.status, m.title) === "Completed");
-
-  const featuredMatch = liveMatches[0] || upcomingMatches[0] || completedMatches[0];
-  const featuredKey = String(featuredMatch.id);
-  const featuredKind = getMatchKind(featuredMatch.status, featuredMatch.title);
-  const featuredLiveData = featuredKind === "Live"
-    ? (matchCardScoreCache.has(featuredKey) ? matchCardScoreCache.get(featuredKey) : undefined)
-    : null;
-  const featuredCompletedData = featuredKind === "Completed" ? (completedCardCache.get(featuredKey) || null) : null;
-  const featuredStatusLabel = featuredKind === "Completed" ? "Finished" : featuredKind;
-  const featuredStatusCls = featuredKind === "Live" ? "is-live" : featuredKind === "Completed" ? "is-completed" : "is-upcoming";
-
-  const homeLiveCards = liveMatches.slice(0, 4);
-  const homeUpcomingCards = upcomingMatches.slice(0, 4);
-  const homeCompletedCards = completedMatches.slice(0, 4);
-  const seriesGroups = getSeriesGroups(matchingList).slice(0, 4);
-
-  const visibleNeedScores = [featuredMatch, ...homeLiveCards]
-    .filter((m, idx, arr) => m && arr.findIndex(x => String(x.id) === String(m.id)) === idx);
-
-  homeDashboard.innerHTML = `
-    <article class="featured-hero-card" data-featured-match-id="${Number(featuredMatch.id)}" tabindex="0" aria-label="Featured match">
-      <div class="featured-hero-top">
-        <span class="featured-hero-meta">${escapeHTML(parseMatchHeaderMeta(featuredMatch))}</span>
-        <span class="featured-hero-status ${featuredStatusCls}">${escapeHTML(featuredStatusLabel)}</span>
-      </div>
-      <div class="featured-board-strip" id="homeFeaturedBoard">
-        ${renderFeaturedBoardMarkup(featuredMatch, featuredKind, featuredLiveData, featuredCompletedData)}
-      </div>
-      <div class="featured-hero-footer">
-        <span class="featured-hero-note" id="homeFeaturedNote">${escapeHTML(getFeaturedFooterNoteText(featuredMatch, featuredKind, featuredLiveData, featuredCompletedData))}</span>
-        <span class="featured-hero-cta">Match Centre →</span>
-      </div>
-    </article>
-
-    ${homeLiveCards.length ? `
-      <section class="home-section">
-        <div class="section-heading">
-          <h2>Live Matches</h2>
-          <button type="button" class="section-action-link" data-go-matches="Live">All live (${liveMatches.length}) →</button>
-        </div>
-        <div class="match-list">
-          ${homeLiveCards.map(renderMatchCardMarkup).join("")}
-        </div>
-      </section>` : ""}
-
-    ${homeUpcomingCards.length ? `
-      <section class="home-section">
-        <div class="section-heading">
-          <h2>Upcoming Fixtures</h2>
-          <button type="button" class="section-action-link" data-go-matches="Upcoming">Full schedule (${upcomingMatches.length}) →</button>
-        </div>
-        <div class="match-list">
-          ${homeUpcomingCards.map(renderMatchCardMarkup).join("")}
-        </div>
-      </section>` : ""}
-
-    ${homeCompletedCards.length ? `
-      <section class="home-section">
-        <div class="section-heading">
-          <h2>Recent Results</h2>
-          <button type="button" class="section-action-link" data-go-matches="Completed">All results (${completedMatches.length}) →</button>
-        </div>
-        <div class="match-list">
-          ${homeCompletedCards.map(renderMatchCardMarkup).join("")}
-        </div>
-      </section>` : ""}
-
-    ${seriesGroups.length ? `
-      <section class="home-section">
-        <div class="section-heading">
-          <h2>Series &amp; Competitions</h2>
-          <button type="button" class="section-action-link" data-go-series="true">View all →</button>
-        </div>
-        <div class="home-series-grid">
-          ${seriesGroups.map(group => `
-            <button type="button" class="series-summary-card" data-series-jump="${escapeHTML(group.label)}">
-              <div class="series-summary-copy">
-                <strong>${escapeHTML(group.label)}</strong>
-                <span>${group.liveCount ? `${group.liveCount} live · ` : ""}${group.matches.length} ${group.matches.length === 1 ? "match" : "matches"}</span>
-              </div>
-              <span class="card-chevron" aria-hidden="true">›</span>
-            </button>`).join("")}
-        </div>
-      </section>` : ""}`;
-
-  const heroCard = homeDashboard.querySelector(".featured-hero-card");
-  if (heroCard) {
-    heroCard.addEventListener("click", () => openMatch(heroCard.dataset.featuredMatchId));
-    heroCard.addEventListener("keydown", event => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openMatch(heroCard.dataset.featuredMatchId);
-      }
-    });
-  }
-
-  bindMatchCards(homeDashboard);
-
-  homeDashboard.querySelectorAll("[data-go-matches]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      activeFilter = btn.dataset.goMatches || "Live";
-      navigateToPage("matches", { preserveFilter: true });
-    });
-  });
-
-  homeDashboard.querySelectorAll("[data-go-series], [data-series-jump]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      navigateToPage("series");
-    });
-  });
-
-  queueVisibleLiveCardFetches(visibleNeedScores);
-}
-
-function renderSeriesView() {
-  if (!seriesContent) return;
-
-  if (isLoadingMatches && !allMatches.length) {
-    seriesContent.innerHTML = `<div class="match-list">${getLoadingSkeletonMarkup(4)}</div>`;
-    return;
-  }
-
-  const matchingList = allMatches.filter(matchesSearchQuery);
-  const groups = getSeriesGroups(matchingList);
-
-  if (!groups.length) {
-    seriesContent.innerHTML = '<div class="message-card">No series or fixtures match your search.</div>';
-    return;
-  }
-
-  seriesContent.innerHTML = groups.map(group => `
-    <section class="series-group-block">
-      <div class="series-group-header">
-        <h2>${escapeHTML(group.label)}</h2>
-        <span class="series-group-meta">${group.liveCount ? `${group.liveCount} live · ` : ""}${group.matches.length} ${group.matches.length === 1 ? "match" : "matches"}</span>
-      </div>
-      <div class="match-list">
-        ${group.matches.map(renderMatchCardMarkup).join("")}
-      </div>
-    </section>`).join("");
-
-  bindMatchCards(seriesContent);
-  queueVisibleLiveCardFetches(matchingList);
-}
-
-function renderRankingsRows(rows = []) {
-  return rows.map(row => `
-    <div class="ranking-row">
-      <span class="ranking-pos">${escapeHTML(String(row.rank ?? "—"))}</span>
-      <div class="ranking-player-meta">
-        <strong>${escapeHTML(String(row.name || "—"))}</strong>
-        <span>${escapeHTML(String(row.team || "—"))}</span>
-      </div>
-      <span class="ranking-rating">${escapeHTML(String(row.rating ?? "—"))}</span>
-    </div>`).join("");
-}
-
-function renderRankingsView() {
-  if (!rankingsContent) return;
-
-  const formats = ["Test", "ODI", "T20"];
-  const categories = ["Batters", "Bowlers", "All-rounders"];
-  // Future API integration slot: populate with verified rows from a rankings endpoint.
-  const rankingsRows = [];
-
-  rankingsContent.innerHTML = `
-    <div class="rankings-format-tabs" role="tablist" aria-label="Cricket formats">
-      ${formats.map(fmt => `
-        <button type="button" class="rankings-format-btn ${activeRankingsFormat === fmt ? "active" : ""}" role="tab" aria-selected="${activeRankingsFormat === fmt}" data-rank-format="${fmt}">${fmt}</button>`).join("")}
-    </div>
-
-    <div class="rankings-category-tabs" role="tablist" aria-label="Player categories">
-      ${categories.map(cat => `
-        <button type="button" class="rankings-category-btn ${activeRankingsCategory === cat ? "active" : ""}" role="tab" aria-selected="${activeRankingsCategory === cat}" data-rank-category="${cat}">${cat}</button>`).join("")}
-    </div>
-
-    <div class="detail-panel">
-      <div class="rankings-panel-head">
-        <h2>${escapeHTML(activeRankingsFormat)} ${escapeHTML(activeRankingsCategory)}</h2>
-        <span class="rankings-context-label">ICC Player Rankings</span>
-      </div>
-
-      <div class="rankings-list">
-        <div class="ranking-row ranking-row-head">
-          <span>Pos</span>
-          <span>Player</span>
-          <span style="text-align:right">Rating</span>
-        </div>
-        ${rankingsRows.length
-          ? renderRankingsRows(rankingsRows)
-          : `<div class="honest-empty-box">
-              <strong>${escapeHTML(activeRankingsFormat)} ${escapeHTML(activeRankingsCategory)} rankings unavailable</strong>
-              Official ranking standings are not provided by the current cricket API feed.
-            </div>`}
-      </div>
-    </div>`;
-
-  rankingsContent.querySelectorAll("[data-rank-format]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      activeRankingsFormat = btn.dataset.rankFormat;
-      renderRankingsView();
-    });
-  });
-
-  rankingsContent.querySelectorAll("[data-rank-category]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      activeRankingsCategory = btn.dataset.rankCategory;
-      renderRankingsView();
-    });
-  });
-}
-
-function getAvailableTeamsFromMatches(matches = []) {
-  const teamMap = new Map();
-
-  matches.forEach(match => {
-    const teams = Array.isArray(match.teams) ? match.teams : [];
-    const details = Array.isArray(match.team_details) ? match.team_details : [];
-
-    for (let i = 0; i < 2; i++) {
-      const detail = details[i] || {};
-      const rawName = String(teams[i] || detail.name || "").trim();
-      if (!rawName) continue;
-      const identity = resolveTeamIdentity(rawName, detail);
-      const key = identity.key;
-      if (!key) continue;
-
-      if (!teamMap.has(key)) {
-        teamMap.set(key, {
-          key,
-          id: detail.id || null,
-          name: identity.displayName,
-          shortName: identity.shortName,
-          badgeText: identity.badgeText,
-          detail: { ...detail, name: identity.displayName, short_name: detail.short_name || identity.shortName },
-          matches: []
-        });
-      }
-      const entry = teamMap.get(key);
-      if (!entry.detail.logo && detail.logo) {
-        entry.detail.logo = detail.logo;
-      }
-      if (!entry.matches.some(m => String(m.id) === String(match.id))) {
-        entry.matches.push(match);
-      }
-    }
-  });
-
-  return [...teamMap.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function extractRealSquadForTeam(team) {
-  for (const m of team.matches) {
-    const cached = matchDetailCache.get(String(m.id))?.data;
-    if (!cached) continue;
-    const rawSquad = cached.squad || cached.squads || cached.playing_xi || null;
-    if (Array.isArray(rawSquad) && rawSquad.length) {
-      return rawSquad;
-    }
-  }
-  return null;
-}
-
-function renderTeamsView() {
-  if (!teamsContent) return;
-
-  if (isLoadingMatches && !allMatches.length) {
-    teamsContent.innerHTML = `<div class="match-list">${getLoadingSkeletonMarkup(4)}</div>`;
-    return;
-  }
-
-  const allTeams = getAvailableTeamsFromMatches(allMatches);
-  const filteredTeams = searchQuery
-    ? allTeams.filter(t => `${t.name} ${t.shortName}`.toLowerCase().includes(searchQuery))
-    : allTeams;
-
-  if (!filteredTeams.length) {
-    teamsContent.innerHTML = `<div class="message-card">${searchQuery ? "No teams match your search query." : "No team information is available in the current match feed."}</div>`;
-    return;
-  }
-
-  if (!filteredTeams.some(t => t.key === selectedTeamKey)) {
-    selectedTeamKey = filteredTeams[0].key;
-  }
-  const activeTeam = filteredTeams.find(t => t.key === selectedTeamKey) || filteredTeams[0];
-  const squadData = extractRealSquadForTeam(activeTeam);
-
-  teamsContent.innerHTML = `
-    <div class="teams-layout">
-      <div class="team-selector-list" role="listbox" aria-label="Available teams">
-        ${filteredTeams.map(team => `
-          <button type="button" class="team-select-card ${team.key === activeTeam.key ? "active" : ""}" role="option" aria-selected="${team.key === activeTeam.key}" data-team-key="${escapeHTML(team.key)}">
-            ${renderTeamLogoMarkup(team.name, team.detail, { size: "md" })}
-            <div class="team-select-copy">
-              <strong>${escapeHTML(team.name)}</strong>
-              <span>${escapeHTML(team.shortName)}</span>
-            </div>
-            <span class="team-select-count">${team.matches.length} ${team.matches.length === 1 ? "match" : "matches"}</span>
-          </button>`).join("")}
-      </div>
-
-      <div class="team-detail-stack">
-        <div class="detail-panel">
-          <div class="team-detail-banner">
-            ${renderTeamLogoMarkup(activeTeam.name, activeTeam.detail, { size: "lg" })}
-            <div>
-              <h2>${escapeHTML(activeTeam.name)}</h2>
-              <p>${escapeHTML(activeTeam.shortName)} · ${activeTeam.matches.length} ${activeTeam.matches.length === 1 ? "fixture" : "fixtures"} in current feed</p>
-            </div>
-          </div>
-        </div>
-
-        <div class="detail-panel">
-          <h3>Playing XI</h3>
-          <p class="detail-muted">Playing XI and player roles are not provided in the current API feed.</p>
-        </div>
-
-        <div class="detail-panel">
-          <h3>Squad Roster</h3>
-          ${squadData
-            ? `<div class="squad-grid">${squadData.map(p => `
-                <div class="squad-player-item">
-                  <strong>${escapeHTML(p.name || p)}</strong>
-                  ${p.role ? `<span>${escapeHTML(p.role)}</span>` : ""}
-                </div>`).join("")}</div>`
-            : '<p class="detail-muted">Squad list and player role details are not provided by the current API.</p>'}
-        </div>
-
-        <div class="detail-panel">
-          <h3>Fixtures (${activeTeam.matches.length})</h3>
-          <div class="match-list">
-            ${activeTeam.matches.map(renderMatchCardMarkup).join("")}
-          </div>
-        </div>
-      </div>
-    </div>`;
-
-  teamsContent.querySelectorAll("[data-team-key]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      selectedTeamKey = btn.dataset.teamKey;
-      renderTeamsView();
-    });
-  });
-
-  bindMatchCards(teamsContent);
-  queueVisibleLiveCardFetches(activeTeam.matches);
-}
-
-function renderPointsStandingsRows(rows = []) {
-  return rows.map(row => `
-    <tr>
-      <td><strong>${escapeHTML(String(row.team || "—"))}</strong></td>
-      <td>${escapeHTML(String(row.played ?? "—"))}</td>
-      <td>${escapeHTML(String(row.won ?? "—"))}</td>
-      <td>${escapeHTML(String(row.lost ?? "—"))}</td>
-      <td>${escapeHTML(String(row.tied ?? "—"))}</td>
-      <td><strong>${escapeHTML(String(row.points ?? "—"))}</strong></td>
-      <td>${escapeHTML(String(row.nrr ?? "—"))}</td>
-    </tr>`).join("");
-}
-
-function renderPointsView() {
-  if (!pointsContent) return;
-
-  if (isLoadingMatches && !allMatches.length) {
-    pointsContent.innerHTML = `<div class="loading-skeleton" aria-hidden="true"></div>`;
-    return;
-  }
-
-  const groups = getSeriesGroups(allMatches);
-  if (!groups.length) {
-    pointsContent.innerHTML = '<div class="message-card">No tournaments are currently available in the feed.</div>';
-    return;
-  }
-
-  if (!groups.some(g => g.label === selectedPointsSeries)) {
-    selectedPointsSeries = groups[0].label;
-  }
-
-  // Future API integration slot: populate standings rows when a standings endpoint is connected.
-  const standingsRows = [];
-
-  pointsContent.innerHTML = `
-    <div class="detail-panel">
-      <div class="points-toolbar">
-        <h2>${escapeHTML(selectedPointsSeries)}</h2>
-        <div class="points-filter-row">
-          <label for="pointsSeriesSelect" class="sr-only">Select tournament</label>
-          <select id="pointsSeriesSelect" class="points-select">
-            ${groups.map(group => `
-              <option value="${escapeHTML(group.label)}" ${group.label === selectedPointsSeries ? "selected" : ""}>${escapeHTML(group.label)} (${group.matches.length})</option>`).join("")}
-          </select>
-        </div>
-      </div>
-
-      <div class="mc-table-scroll">
-        <table class="score-table points-standings-table">
-          <thead>
-            <tr>
-              <th>Team</th>
-              <th>Played</th>
-              <th>Won</th>
-              <th>Lost</th>
-              <th>Tied</th>
-              <th>Points</th>
-              <th>NRR</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${standingsRows.length ? renderPointsStandingsRows(standingsRows) : ""}
-          </tbody>
-        </table>
-      </div>
-
-      ${!standingsRows.length ? `
-        <div class="honest-empty-box">
-          <strong>Points table standings unavailable</strong>
-          Tournament standings (Played, Won, Lost, Tied, Points, NRR) for ${escapeHTML(selectedPointsSeries)} are not provided in the current API feed.
-        </div>` : ""}
-    </div>`;
-
-  const selectEl = document.getElementById("pointsSeriesSelect");
-  if (selectEl) {
-    selectEl.addEventListener("change", () => {
-      selectedPointsSeries = selectEl.value;
-      renderPointsView();
-    });
-  }
-}
-
-function renderChannelsView() {
-  if (!channelsContent) return;
-  channelsContent.innerHTML = `
-    <div class="explore-panel">
-      <div class="explore-panel-icon" aria-hidden="true">
-        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--purple-700)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"></circle>
-          <path d="M7.5 6.5C10.2 9.5 10.2 14.5 7.5 17.5"></path>
-          <path d="M16.5 6.5C13.8 9.5 13.8 14.5 16.5 17.5"></path>
-        </svg>
-      </div>
-      <h2>Channels</h2>
-      <p>Cricket channels will be available here soon.</p>
-    </div>`;
-}
-
-function renderActiveListView() {
-  if (currentPage === "home") {
-    renderHomeDashboard();
-  } else if (currentPage === "matches") {
-    renderMatches();
-  } else if (currentPage === "series") {
-    renderSeriesView();
-  } else if (currentPage === "rankings") {
-    renderRankingsView();
-  } else if (currentPage === "teams") {
-    renderTeamsView();
-  } else if (currentPage === "points") {
-    renderPointsView();
-  } else if (currentPage === "channels") {
-    renderChannelsView();
-  }
-}
-
-function renderMatches() {
-  if (isLoadingMatches && !allMatches.length) {
-    matchesBox.innerHTML = getLoadingSkeletonMarkup(4);
-    matchCount.textContent = "Loading...";
-    return;
-  }
-
-  const filtered = allMatches.filter(match => {
-    const matchesFilter = activeFilter === "all" ||
-      getMatchKind(match.status, match.title) === activeFilter;
-
-    return matchesFilter && matchesSearchQuery(match);
-  });
-
-  matchCount.textContent = `${filtered.length} ${filtered.length === 1 ? "match" : "matches"}`;
-
-  if (!filtered.length) {
-    matchesBox.innerHTML = '<div class="message-card">No matches found in this category.</div>';
-    return;
-  }
-
-  matchesBox.innerHTML = filtered.map(renderMatchCardMarkup).join("");
-  bindMatchCards(matchesBox);
-  queueVisibleLiveCardFetches(filtered);
-}
-
-function syncRenderedCardNodes(match, kind, scoreData) {
-  const key = String(match.id);
-  const completedData = kind === "Completed" ? (completedCardCache.get(key) || null) : null;
-
-  document.querySelectorAll(`[data-match-teams="${key}"]`).forEach(el => {
-    el.innerHTML = renderMatchTeamsMarkup(match, kind, scoreData, completedData);
-  });
-
-  document.querySelectorAll(`[data-match-footer="${key}"]`).forEach(el => {
-    el.innerHTML = renderMatchFooterMarkup(match, kind, scoreData, completedData);
-  });
-
-  const featuredCard = document.querySelector(`[data-featured-match-id="${key}"]`);
-  if (featuredCard) {
-    const boardEl = document.getElementById("homeFeaturedBoard");
-    const noteEl = document.getElementById("homeFeaturedNote");
-    if (boardEl) boardEl.innerHTML = renderFeaturedBoardMarkup(match, kind, scoreData, completedData);
-    if (noteEl) noteEl.textContent = getFeaturedFooterNoteText(match, kind, scoreData, completedData);
-  }
-}
-
-async function loadMatchCardScore(id) {
-  const key = String(id);
-
-  if (!detailView.hidden || matchCardScoreCache.has(key) || matchCardScoreLoading.has(key)) return;
-
-  matchCardScoreLoading.add(key);
-
-  try {
-    const result = await enqueueJsonFetch(
-      `${API}/matches/${encodeURIComponent(id)}/live`,
-      { priority: "low", background: true }
-    );
-    const data = result.data || {};
-    matchDetailCache.set(key, { data, timestamp: Date.now() });
-    const match = allMatches.find(item => String(item.id) === key);
-    const fetchedTeams = Array.isArray(data.teams) ? data.teams : [];
-    const fetchedTeamDetails = Array.isArray(data.team_details) ? data.team_details : [];
-
-    if (fetchedTeams.length >= 2 && match) {
-      match.teams = fetchedTeams;
-      if (fetchedTeamDetails.length >= 2) {
-        match.team_details = fetchedTeamDetails;
-      }
-    }
-
-    const kind = getMatchKind(match?.status, match?.title);
-
-    if (kind !== "Live") {
-      if (match) {
-        syncRenderedCardNodes(match, kind, null);
-      }
-      return;
-    }
-
-    const scoreData = buildInningsScoreData(match, data);
-
-    if (!scoreData) {
-      const prePlayData = {
-        teamScores: [null, null],
-        currentInningsTeamIndex: -1,
-        runRate: null,
-        statusText: String(data.status || "Live score awaiting first delivery").trim(),
-        isChase: false
-      };
-      if (match) {
-        syncRenderedCardNodes(match, "Live", prePlayData);
-      }
-      return;
-    }
-
-    matchCardScoreCache.set(key, scoreData);
-
-    if (match) {
-      syncRenderedCardNodes(match, "Live", scoreData);
-    }
-  } catch (error) {
-    if (error?.name === "AbortError") return;
-    const match = allMatches.find(item => String(item.id) === key);
-    if (match && getMatchKind(match.status, match.title) === "Live") {
-      const unavailableData = { unavailable: true, teamScores: [null, null] };
-      syncRenderedCardNodes(match, "Live", unavailableData);
-    }
-  } finally {
-    matchCardScoreLoading.delete(key);
-  }
-}
-
-async function loadMatches() {
-  isLoadingMatches = true;
-  matchCardScoreCache.clear();
-  completedCardCache.clear();
-  matchDetailCache.clear();
-  if (homeDashboard && currentPage === "home") {
-    homeDashboard.innerHTML = `<div class="home-featured-skeleton loading-skeleton" aria-hidden="true"></div><div class="match-list">${getLoadingSkeletonMarkup(4)}</div>`;
-  }
-  matchesBox.innerHTML = getLoadingSkeletonMarkup(4);
-  matchCount.textContent = "Loading...";
-  if (refreshButton) {
-    refreshButton.disabled = true;
-    refreshButton.classList.add("is-spinning");
-  }
-
-  try {
-    const result = await enqueueJsonFetch(`${API}/live-matches`, { priority: "high" });
-    allMatches = result.data?.matches || [];
-
-    if (!Array.isArray(allMatches)) {
-      throw new Error("Invalid match data received");
-    }
-
-    isLoadingMatches = false;
-    renderActiveListView();
-  } catch (error) {
-    isLoadingMatches = false;
-    console.error("Match loading error:", error);
-    const errorHtml = `
-      <div class="message-card">
-        Unable to load matches right now.<br>
-        Please check your connection and try again.
-      </div>`;
-    matchesBox.innerHTML = errorHtml;
-    if (homeDashboard) homeDashboard.innerHTML = errorHtml;
-    if (seriesContent) seriesContent.innerHTML = errorHtml;
-    if (teamsContent) teamsContent.innerHTML = errorHtml;
-    if (pointsContent) pointsContent.innerHTML = errorHtml;
-    matchCount.textContent = "Unavailable";
-  } finally {
-    isLoadingMatches = false;
-    if (refreshButton) {
-      refreshButton.disabled = false;
-      refreshButton.classList.remove("is-spinning");
-    }
-  }
-}
-
-function formatLocalSchedule(match = {}, data = {}, mini = null) {
-  const startTimeRaw = String(data.start_time || match.start_time || "").trim();
-  const statusRaw = String(data.status || match.status || "").trim();
-  const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "Local";
-
-  const monthMap = {
-    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
-    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11
-  };
-
-  let utcDate = null;
-  let hasExplicitDate = false;
-
-  const isoCandidate = data.start_timestamp || match.start_timestamp || data.date_time_gmt || match.date_time_gmt;
-  if (isoCandidate) {
-    const parsedIso = new Date(isoCandidate);
-    if (!Number.isNaN(parsedIso.getTime())) {
-      utcDate = parsedIso;
-      hasExplicitDate = true;
-    }
-  }
-
-  if (!utcDate) {
-    const statusDateMatch = `${statusRaw} ${startTimeRaw}`.match(
-      /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+(\d{1,2}):(\d{2})\s*(AM|PM)?\s*GMT\b/i
-    );
-    if (statusDateMatch) {
-      const monthIdx = monthMap[statusDateMatch[1].slice(0, 3).toLowerCase()];
-      const day = Number(statusDateMatch[2]);
-      const now = new Date();
-      let year = statusDateMatch[3] ? Number(statusDateMatch[3]) : now.getUTCFullYear();
-      let hours = Number(statusDateMatch[4]);
-      const mins = Number(statusDateMatch[5]);
-      const mer = (statusDateMatch[6] || "").toUpperCase();
-      if (mer === "PM" && hours < 12) hours += 12;
-      if (mer === "AM" && hours === 12) hours = 0;
-      if (!statusDateMatch[3] && now.getUTCMonth() === 11 && monthIdx === 0) {
-        year += 1;
-      }
-      utcDate = new Date(Date.UTC(year, monthIdx, day, hours, mins, 0));
-      hasExplicitDate = true;
-    }
-  }
-
-  if (!utcDate) {
-    const gmtTimeMatch = startTimeRaw.match(/\b(\d{1,2}):(\d{2})\s*(AM|PM)\s*GMT\b/i);
-    if (gmtTimeMatch) {
-      let hours = Number(gmtTimeMatch[1]);
-      const mins = Number(gmtTimeMatch[2]);
-      const mer = gmtTimeMatch[3].toUpperCase();
-      if (mer === "PM" && hours < 12) hours += 12;
-      if (mer === "AM" && hours === 12) hours = 0;
-
-      const refTs = mini?.matchUdrs?.timestamp || mini?.timestamp;
-      const refDate = refTs ? new Date(refTs) : new Date();
-      const base = Number.isNaN(refDate.getTime()) ? new Date() : refDate;
-      if (refTs && !Number.isNaN(refDate.getTime())) {
-        hasExplicitDate = true;
-      }
-      utcDate = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hours, mins, 0));
-    }
-  }
-
-function dedupeTimeZoneLabel(localTimeText, tzName) {
-  if (!tzName) return "";
-  const cleanText = String(localTimeText || "").toUpperCase();
-  const cleanTz = String(tzName || "").trim().toUpperCase();
-  if (!cleanTz || cleanText.includes(cleanTz)) return "";
-  if ((cleanTz === "ETC/UTC" || cleanTz === "ETC/GMT") && /\b(UTC|GMT)\b/.test(cleanText)) {
-    return "";
-  }
-  return tzName;
-}
-
-  if (!utcDate || Number.isNaN(utcDate.getTime())) {
-    const fallbackTime = startTimeRaw || "Start time unavailable";
-    return {
-      localDateText: "Date not provided in feed",
-      localTimeText: fallbackTime,
-      timeZoneLabel: dedupeTimeZoneLabel(fallbackTime, tzName)
-    };
-  }
-
-  const localTimeText = new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short"
-  }).format(utcDate);
-
-  const localDateText = hasExplicitDate
-    ? new Intl.DateTimeFormat(undefined, {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric"
-      }).format(utcDate)
-    : "Date not provided in feed";
-
-  return {
-    localDateText,
-    localTimeText,
-    timeZoneLabel: dedupeTimeZoneLabel(localTimeText, tzName)
-  };
-}
-
-function getTeamMetaByIdOrName(teamId, teamName, teams = [], teamDetails = []) {
-  for (let i = 0; i < 2; i++) {
-    const detail = teamDetails[i] || {};
-    const name = teams[i] || detail.name || "";
-    if (teamId && detail.id && Number(detail.id) === Number(teamId)) {
-      return { name: name || teamName, detail };
-    }
-    const idx = findTeamIndexForInnings(teamName, teams, teamDetails);
-    if (idx === i) {
-      return { name: name || teamName, detail };
-    }
-  }
-  return { name: teamName || "Team", detail: {} };
-}
-
+// ===== LIVE MATCH PROGRESSION & DETAIL SYNCHRONIZATION =====
 function oversToBallCount(oversVal) {
   if (oversVal === null || oversVal === undefined || oversVal === "") return -1;
   const raw = String(oversVal).trim();
@@ -1884,6 +1059,21 @@ function isFresherInningsScore(candidate, baseline) {
   const baseWkts = Number(baseline.wickets ?? -1);
   if (candRuns !== baseRuns) return candRuns > baseRuns;
   return candWkts >= baseWkts;
+}
+
+function getTeamMetaByIdOrName(teamId, teamName, teams = [], teamDetails = []) {
+  for (let i = 0; i < 2; i++) {
+    const detail = teamDetails[i] || {};
+    const name = teams[i] || detail.name || "";
+    if (teamId && detail.id && Number(detail.id) === Number(teamId)) {
+      return { name: name || teamName, detail };
+    }
+    const idx = findTeamIndexForInnings(teamName, teams, teamDetails);
+    if (idx === i) {
+      return { name: name || teamName, detail };
+    }
+  }
+  return { name: teamName || "Team", detail: {} };
 }
 
 function getSynchronizedInningsList(match = {}, data = {}, mini = null) {
@@ -1915,6 +1105,7 @@ function getSynchronizedInningsList(match = {}, data = {}, mini = null) {
         runs: inn.runs,
         wickets: inn.wickets,
         overs: inn.overs,
+        runRate: inn.run_rate ?? null,
         ballNbr: null
       });
     });
@@ -1934,18 +1125,26 @@ function getSynchronizedInningsList(match = {}, data = {}, mini = null) {
         runs: inn.score,
         wickets: inn.wickets,
         overs: inn.overs ?? existing?.overs,
-        ballNbr: inn.ballNbr ?? null
+        runRate: inn.runRate ?? existing?.runRate ?? null,
+        ballNbr: inn.ballNbr ?? null,
+        isDeclared: Boolean(inn.isDeclared || existing?.isDeclared),
+        isFollowOn: Boolean(inn.isFollowOn || existing?.isFollowOn)
       };
 
       if (!existing || isFresherInningsScore(candidate, existing)) {
         byInningsId.set(id, candidate);
-      } else if (candidate.ballNbr !== null && existing.ballNbr === null) {
-        byInningsId.set(id, { ...existing, ballNbr: candidate.ballNbr, teamId: candidate.teamId });
+      } else {
+        byInningsId.set(id, {
+          ...existing,
+          ballNbr: existing.ballNbr ?? candidate.ballNbr,
+          teamId: existing.teamId ?? candidate.teamId,
+          isDeclared: Boolean(existing.isDeclared || candidate.isDeclared),
+          isFollowOn: Boolean(existing.isFollowOn || candidate.isFollowOn)
+        });
       }
     });
 
-  const normalizedInnings = [...byInningsId.values()]
-    .sort((a, b) => a.inningsId - b.inningsId);
+  const normalizedInnings = [...byInningsId.values()].sort((a, b) => a.inningsId - b.inningsId);
 
   if (mini && mini.batTeam && normalizedInnings.length) {
     const activeInnId = Number(mini.inningsId || normalizedInnings[normalizedInnings.length - 1].inningsId);
@@ -1961,27 +1160,10 @@ function getSynchronizedInningsList(match = {}, data = {}, mini = null) {
           ...normalizedInnings[activeIdx],
           runs: mini.batTeam.teamScore ?? normalizedInnings[activeIdx].runs,
           wickets: mini.batTeam.teamWkts ?? normalizedInnings[activeIdx].wickets,
-          overs: mini.overs ?? normalizedInnings[activeIdx].overs
+          overs: mini.overs ?? normalizedInnings[activeIdx].overs,
+          runRate: mini.currentRunRate ?? normalizedInnings[activeIdx].runRate
         };
       }
-    } else if (mini.batTeamScoreObj) {
-      const batMeta = getTeamMetaByIdOrName(
-        mini.batTeam.teamId,
-        mini.batTeamScoreObj.teamName,
-        teams,
-        teamDetails
-      );
-      normalizedInnings.push({
-        inningsId: activeInnId,
-        teamId: mini.batTeam.teamId,
-        detail: batMeta.detail || {},
-        short: getTeamShortName(mini.batTeamScoreObj.teamName || batMeta.name, batMeta.detail),
-        fullName: batMeta.name,
-        runs: mini.batTeam.teamScore,
-        wickets: mini.batTeam.teamWkts,
-        overs: mini.overs,
-        ballNbr: mini.batTeamScoreObj.teamInningsArray?.[0]?.ballNbr ?? null
-      });
     }
   }
 
@@ -2017,6 +1199,7 @@ function resolveInningsDisplay(match = {}, data = {}, mini = null, kind = "Live"
       runs: cs.runs,
       wickets: cs.wickets,
       overs: cs.overs,
+      runRate: cs.run_rate ?? data.run_rate ?? null,
       ballNbr: null
     });
   }
@@ -2024,8 +1207,9 @@ function resolveInningsDisplay(match = {}, data = {}, mini = null, kind = "Live"
   if (!normalizedInnings.length) {
     return {
       inningsNumber: 0,
-      leftTeam: { short: t0Short, fullName: t0Full, detail: t0Detail, runs: null, wickets: null, overs: null, isBatting: false, emptyText: "Yet to bat" },
-      rightTeam: { short: t1Short, fullName: t1Full, detail: t1Detail, runs: null, wickets: null, overs: null, isBatting: false, emptyText: "Yet to bat" }
+      allInnings: [],
+      leftTeam: { short: t0Short, fullName: t0Full, detail: t0Detail, runs: null, wickets: null, overs: null, isBatting: false },
+      rightTeam: { short: t1Short, fullName: t1Full, detail: t1Detail, runs: null, wickets: null, overs: null, isBatting: false }
     };
   }
 
@@ -2038,20 +1222,556 @@ function resolveInningsDisplay(match = {}, data = {}, mini = null, kind = "Live"
 
     return {
       inningsNumber: 1,
-      leftTeam: { ...first, isBatting: kind === "Live", emptyText: "" },
-      rightTeam: { short: otherShort, fullName: otherFull, detail: otherDetail, runs: null, wickets: null, overs: null, isBatting: false, emptyText: "Yet to bat" }
+      allInnings: normalizedInnings,
+      leftTeam: { ...first, isBatting: kind === "Live" },
+      rightTeam: { short: otherShort, fullName: otherFull, detail: otherDetail, runs: null, wickets: null, overs: null, isBatting: false }
     };
   }
 
-  // Second (or latest) innings: batting team on LEFT, first innings team on RIGHT
   const firstInnings = normalizedInnings[0];
   const latestInnings = normalizedInnings[normalizedInnings.length - 1];
 
   return {
     inningsNumber: latestInnings.inningsId || 2,
-    leftTeam: { ...latestInnings, isBatting: kind === "Live", emptyText: "" },
-    rightTeam: { ...firstInnings, isBatting: false, emptyText: "" }
+    allInnings: normalizedInnings,
+    leftTeam: { ...latestInnings, isBatting: kind === "Live" },
+    rightTeam: { ...firstInnings, isBatting: false }
   };
+}
+
+function normalizeCommentaryBall(item) {
+  if (!item || typeof item !== "object" || item.type !== "ball") return item;
+  const events = Array.isArray(item.event) ? item.event.map(e => String(e || "").toLowerCase()) : [];
+  const text = String(item.text || "");
+  let result = String(item.result ?? "").trim().toUpperCase();
+  let deliveryType = String(item.delivery_type || "").trim().toLowerCase();
+
+  const isTrueWicket =
+    events.includes("wicket") ||
+    /,\s*(?:out\b|bowled\b|lbw\b|caught\b|stumped\b|run\s*out\b|hit\s*wicket\b)|THATS\s+OUT/i.test(text);
+
+  if (result === "W" && !isTrueWicket) {
+    if (events.includes("four") || /,\s*FOUR\b/i.test(text)) result = "4";
+    else if (events.includes("six") || /,\s*SIX\b/i.test(text)) result = "6";
+    else if (events.includes("wide") || /,\s*wide\b/i.test(text)) result = "WD";
+    else if (events.includes("noball") || events.includes("no_ball") || /,\s*no\s*ball\b/i.test(text)) result = "NB";
+    else if (/,\s*no\s*run\b/i.test(text)) result = "0";
+    else if (events.includes("one") || /,\s*1\s*run\b/i.test(text)) result = "1";
+    else if (events.includes("two") || /,\s*2\s*runs?\b/i.test(text)) result = "2";
+    else if (events.includes("three") || /,\s*3\s*runs?\b/i.test(text)) result = "3";
+    else {
+      const rMatch = text.match(/,\s*(\d+)\s*runs?\b/i);
+      if (rMatch) result = rMatch[1];
+    }
+    if (deliveryType === "wicket") deliveryType = "runs";
+  }
+
+  return {
+    ...item,
+    result,
+    delivery_type: deliveryType || item.delivery_type,
+    is_wicket: isTrueWicket
+  };
+}
+
+function getCommentaryBallKey(item) {
+  if (!item || typeof item !== "object") return "";
+  const delivId = String(item.delivery_id ?? "").trim();
+  if (delivId) return delivId;
+  const inn = item.innings_id ?? "";
+  const ball = item.ball ?? "";
+  const ts = item.timestamp ?? "";
+  const res = item.result ?? "";
+  const txt = String(item.text || "").slice(0, 40);
+  return `${inn}|${ball}|${ts}|${res}|${txt}`;
+}
+
+function getCanonicalBallSignature(item) {
+  if (!item || typeof item !== "object") return "";
+  const inn = Number(item.innings_id || 1);
+  const ball = String(item.ball || "").trim();
+  const ts = Number(item.timestamp || 0);
+  return `${inn}|${ball}|${ts || String(item.text || "").slice(0, 32)}`;
+}
+
+function parseBallCoordinate(ballVal) {
+  const raw = String(ballVal ?? "").trim();
+  const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
+  if (!match) return { valid: false, overIdx: -1, ballPart: -1 };
+  return {
+    valid: true,
+    overIdx: Number(match[1]),
+    ballPart: Number(match[2] ?? 0)
+  };
+}
+
+function isLegalDelivery(item) {
+  if (!item || typeof item !== "object") return false;
+  if (typeof item.is_legal_delivery === "boolean") return item.is_legal_delivery;
+  const delivType = String(item.delivery_type || "").trim().toLowerCase();
+  if (["wide", "noball", "no_ball", "no-ball"].includes(delivType)) return false;
+  const res = String(item.result ?? "").trim().toUpperCase();
+  return !res.startsWith("WD") && !res.startsWith("NB");
+}
+
+function parseDeliveryRuns(item) {
+  const raw = String(item?.result ?? "").trim().toUpperCase();
+  if (!raw || raw === "0" || raw === "W") return 0;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  if (raw.startsWith("WD") || raw.startsWith("NB")) {
+    const extraMatch = raw.match(/(?:WD|NB)\s*\+\s*(\d+)|(?:WD|NB)(\d+)/);
+    const added = extraMatch ? Number(extraMatch[1] || extraMatch[2] || 0) : 0;
+    return 1 + added;
+  }
+  const suffixNum = raw.match(/^(?:B|LB|W)\s*\+?\s*(\d+)$/);
+  if (suffixNum) return Number(suffixNum[1]);
+  if (raw === "B" || raw === "LB") return 1;
+  return 0;
+}
+
+function getMiniProgressionRank(mini) {
+  if (!mini || typeof mini !== "object") return null;
+  const list = Array.isArray(mini.matchScoreDetails?.inningsScoreList) ? mini.matchScoreDetails.inningsScoreList : [];
+  const inningsId = Number(mini.inningsId || list[list.length - 1]?.inningsId || 0);
+  const ovBalls = oversToBallCount(mini.overs);
+  const activeInnEntry = list.find(i => Number(i.inningsId) === inningsId);
+  const ballNbr = Number(activeInnEntry?.ballNbr ?? -1);
+  const effectiveBalls = Math.max(ovBalls, ballNbr);
+  const runs = Number(mini.batTeam?.teamScore ?? activeInnEntry?.score ?? -1);
+  const wickets = Number(mini.batTeam?.teamWkts ?? activeInnEntry?.wickets ?? -1);
+  const ts = Number(mini.timestamp || 0);
+  const updated = Number(mini.responseLastUpdated || 0);
+  const state = String(mini.matchScoreDetails?.state || "").toLowerCase();
+  const isComplete = state === "complete" || /\b(won by|match tied|no result|abandoned)\b/i.test(String(mini.customStatus || mini.status || ""));
+  return { inningsId, effectiveBalls, runs, wickets, ts, updated, isComplete };
+}
+
+function mergeMiniPreservingFields(fresher, older) {
+  if (!older) return fresher;
+  if (!fresher) return older;
+  const fresherRank = getMiniProgressionRank(fresher);
+  const olderRank = getMiniProgressionRank(older);
+  const sameInnings = fresherRank.inningsId === olderRank.inningsId || fresherRank.inningsId === 0;
+
+  const hasName = obj => Boolean(obj && String(obj.name || "").trim());
+  const pickPlayer = (a, b) => (hasName(a) ? a : (sameInnings && hasName(b) ? b : a));
+
+  const fresherList = Array.isArray(fresher.matchScoreDetails?.inningsScoreList) ? fresher.matchScoreDetails.inningsScoreList : [];
+  const olderList = Array.isArray(older.matchScoreDetails?.inningsScoreList) ? older.matchScoreDetails.inningsScoreList : [];
+  const mergedInnMap = new Map();
+  [...olderList, ...fresherList].forEach(inn => {
+    if (!inn) return;
+    const id = Number(inn.inningsId || 1);
+    const prev = mergedInnMap.get(id);
+    if (!prev || isFresherInningsScore(inn, prev)) mergedInnMap.set(id, inn);
+  });
+
+  const mergedScoreDetails = {
+    ...(older.matchScoreDetails || {}),
+    ...(fresher.matchScoreDetails || {}),
+    inningsScoreList: [...mergedInnMap.values()].sort((a, b) => Number(a.inningsId) - Number(b.inningsId))
+  };
+
+  return {
+    ...older,
+    ...fresher,
+    batTeam: fresher.batTeam?.teamScore !== undefined ? fresher.batTeam : older.batTeam,
+    batsmanStriker: pickPlayer(fresher.batsmanStriker, older.batsmanStriker),
+    batsmanNonStriker: pickPlayer(fresher.batsmanNonStriker, older.batsmanNonStriker),
+    bowlerStriker: pickPlayer(fresher.bowlerStriker, older.bowlerStriker),
+    bowlerNonStriker: pickPlayer(fresher.bowlerNonStriker, older.bowlerNonStriker),
+    partnerShip: fresher.partnerShip && fresher.partnerShip.runs !== undefined ? fresher.partnerShip : (sameInnings ? older.partnerShip : fresher.partnerShip),
+    lastWicket: fresher.lastWicket || (sameInnings ? older.lastWicket : ""),
+    latestPerformance: Array.isArray(fresher.latestPerformance) && fresher.latestPerformance.length ? fresher.latestPerformance : (sameInnings ? (older.latestPerformance || []) : []),
+    matchUdrs: fresher.matchUdrs || older.matchUdrs || null,
+    recentOvsStats: fresher.recentOvsStats || (sameInnings ? older.recentOvsStats : ""),
+    matchScoreDetails: mergedScoreDetails,
+    status: fresher.status || older.status || "",
+    customStatus: fresher.customStatus || older.customStatus || ""
+  };
+}
+
+function pickFresherMini(incomingMini, existingMini) {
+  if (!incomingMini) return existingMini || null;
+  if (!existingMini) return incomingMini;
+  const a = getMiniProgressionRank(incomingMini);
+  const b = getMiniProgressionRank(existingMini);
+  if (a.isComplete && !b.isComplete) return mergeMiniPreservingFields(incomingMini, existingMini);
+  if (!a.isComplete && b.isComplete) return existingMini;
+  if (a.inningsId !== b.inningsId) {
+    return a.inningsId > b.inningsId
+      ? mergeMiniPreservingFields(incomingMini, existingMini)
+      : existingMini;
+  }
+  if (a.effectiveBalls >= 0 && b.effectiveBalls >= 0 && a.effectiveBalls !== b.effectiveBalls) {
+    return a.effectiveBalls > b.effectiveBalls
+      ? mergeMiniPreservingFields(incomingMini, existingMini)
+      : existingMini;
+  }
+  if (a.runs !== b.runs) {
+    return a.runs > b.runs
+      ? mergeMiniPreservingFields(incomingMini, existingMini)
+      : existingMini;
+  }
+  if (a.wickets !== b.wickets) {
+    return a.wickets > b.wickets
+      ? mergeMiniPreservingFields(incomingMini, existingMini)
+      : existingMini;
+  }
+  if (a.ts && b.ts && a.ts !== b.ts) {
+    return a.ts > b.ts
+      ? mergeMiniPreservingFields(incomingMini, existingMini)
+      : existingMini;
+  }
+  if (a.updated && b.updated && a.updated < b.updated) {
+    return existingMini;
+  }
+  return mergeMiniPreservingFields(incomingMini, existingMini);
+}
+
+function getOrCreateAuthoritativeStore(matchId) {
+  const key = String(matchId || "");
+  let store = matchAuthoritativeStore.get(key);
+  if (!store) {
+    store = {
+      matchId: key,
+      data: null,
+      battingByInnings: new Map(),
+      bowlingByInnings: new Map(),
+      inningsMap: new Map(),
+      activeInningsId: 0,
+      version: {
+        inningsId: 0,
+        ovBalls: -1,
+        runs: -1,
+        wickets: -1,
+        updated: 0,
+        completed: false
+      }
+    };
+    matchAuthoritativeStore.set(key, store);
+  }
+  return store;
+}
+
+function mergeAuthoritativeLiveData(matchId, incomingData, matchObj = null) {
+  const key = String(matchId || "");
+  if (!key || !incomingData || typeof incomingData !== "object") {
+    return matchDetailCache.get(key)?.data || null;
+  }
+
+  const store = getOrCreateAuthoritativeStore(key);
+  const prev = store.data || {};
+  const incomingInnings = Array.isArray(incomingData.innings) ? incomingData.innings : [];
+  const cs = incomingData.current_score || {};
+  const candInnId = Number(cs.innings || (incomingInnings.length ? incomingInnings[incomingInnings.length - 1]?.innings : 0) || 0);
+  const candBalls = oversToBallCount(cs.overs ?? (incomingInnings.length ? incomingInnings[incomingInnings.length - 1]?.overs : null));
+  const candRuns = Number(cs.runs ?? (incomingInnings.length ? incomingInnings[incomingInnings.length - 1]?.runs : -1));
+  const candWkts = Number(cs.wickets ?? (incomingInnings.length ? incomingInnings[incomingInnings.length - 1]?.wickets : -1));
+  const candCompleted = /\b(won by|match tied|no result|abandoned|complete)\b/i.test(String(incomingData.status || ""));
+
+  // Always preserve and advance inningsMap monotonically
+  incomingInnings.forEach((inn, idx) => {
+    const id = Number(inn.innings || idx + 1);
+    const existing = store.inningsMap.get(id);
+    if (!existing || isFresherInningsScore(inn, existing)) {
+      store.inningsMap.set(id, { ...existing, ...inn, innings: id });
+    }
+  });
+  if (cs && (cs.runs !== undefined || cs.wickets !== undefined) && candInnId > 0) {
+    const existing = store.inningsMap.get(candInnId);
+    if (!existing || isFresherInningsScore(cs, existing)) {
+      store.inningsMap.set(candInnId, { ...existing, ...cs, innings: candInnId });
+    }
+  }
+
+  const v = store.version;
+  const isRegressing =
+    (v.completed && !candCompleted) ||
+    (v.inningsId > 0 && candInnId > 0 && candInnId < v.inningsId) ||
+    (candInnId === v.inningsId && candBalls >= 0 && v.ovBalls >= 0 && candBalls < v.ovBalls) ||
+    (candInnId === v.inningsId && candBalls === v.ovBalls && candRuns >= 0 && v.runs >= 0 && candRuns < v.runs);
+
+  // Cache batting/bowling tables per innings whenever non-empty & non-regressing
+  const targetInn = candInnId || v.inningsId || 1;
+  const inBatting = Array.isArray(incomingData.batting) ? incomingData.batting : [];
+  const inBowling = Array.isArray(incomingData.bowling) ? incomingData.bowling : [];
+  if (!isRegressing || !store.battingByInnings.has(targetInn)) {
+    if (inBatting.length >= (store.battingByInnings.get(targetInn)?.length || 0)) {
+      store.battingByInnings.set(targetInn, inBatting);
+    }
+  }
+  if (!isRegressing || !store.bowlingByInnings.has(targetInn)) {
+    if (inBowling.length >= (store.bowlingByInnings.get(targetInn)?.length || 0)) {
+      store.bowlingByInnings.set(targetInn, inBowling);
+    }
+  }
+
+  if (!isRegressing) {
+    v.inningsId = Math.max(v.inningsId, candInnId);
+    if (candBalls >= 0) v.ovBalls = Math.max(v.ovBalls, candBalls);
+    if (candRuns >= 0) v.runs = Math.max(v.runs, candRuns);
+    if (candWkts >= 0) v.wickets = Math.max(v.wickets, candWkts);
+    if (candCompleted) v.completed = true;
+    store.activeInningsId = v.inningsId || targetInn;
+  }
+
+  const mergedInnings = [...store.inningsMap.values()].sort((a, b) => Number(a.innings || 0) - Number(b.innings || 0));
+  const latestStoredInn = mergedInnings.length ? mergedInnings[mergedInnings.length - 1] : null;
+  const authoritativeCurrentScore = isRegressing
+    ? (prev.current_score || latestStoredInn || cs)
+    : (cs && (cs.runs !== undefined || cs.wickets !== undefined) ? cs : (latestStoredInn || prev.current_score));
+
+  const mergedData = {
+    ...prev,
+    ...incomingData,
+    title: incomingData.title || prev.title || matchObj?.title || "",
+    venue: incomingData.venue || prev.venue || "",
+    start_time: incomingData.start_time || prev.start_time || matchObj?.start_time || "",
+    teams: Array.isArray(incomingData.teams) && incomingData.teams.length >= 2 ? incomingData.teams : (prev.teams || matchObj?.teams || []),
+    team_details: Array.isArray(incomingData.team_details) && incomingData.team_details.length >= 2 ? incomingData.team_details : (prev.team_details || matchObj?.team_details || []),
+    status: isRegressing && prev.status ? prev.status : (incomingData.status || prev.status || ""),
+    run_rate: isRegressing && prev.run_rate !== undefined ? prev.run_rate : (incomingData.run_rate ?? prev.run_rate),
+    innings: mergedInnings.length ? mergedInnings : (prev.innings || []),
+    current_score: authoritativeCurrentScore,
+    batting: store.battingByInnings.get(store.activeInningsId || targetInn) || (inBatting.length ? inBatting : (prev.batting || [])),
+    bowling: store.bowlingByInnings.get(store.activeInningsId || targetInn) || (inBowling.length ? inBowling : (prev.bowling || [])),
+    battingByInnings: store.battingByInnings,
+    bowlingByInnings: store.bowlingByInnings
+  };
+
+  store.data = mergedData;
+  return mergedData;
+}
+
+function mergeMatchCommentaryProgression(matchId, incomingMini = null, incomingCommentary = []) {
+  const key = String(matchId || "");
+  if (!key) {
+    return {
+      mini: incomingMini,
+      commentaryItems: (Array.isArray(incomingCommentary) ? incomingCommentary : []).map(normalizeCommentaryBall)
+    };
+  }
+
+  let entry = matchLiveProgressionCache.get(key);
+  if (!entry) {
+    entry = { bestMini: null, ballsByInnings: new Map(), canonicalSeen: new Set(), nonBallMap: new Map() };
+    matchLiveProgressionCache.set(key, entry);
+  }
+
+  entry.bestMini = pickFresherMini(incomingMini, entry.bestMini);
+
+  const items = Array.isArray(incomingCommentary) ? incomingCommentary : [];
+  for (let idx = items.length - 1; idx >= 0; idx -= 1) {
+    const rawItem = items[idx];
+    if (!rawItem || typeof rawItem !== "object") continue;
+    if (rawItem.type !== "ball") {
+      if (rawItem.type === "info" && String(rawItem.text || "").trim()) {
+        const infoKey = `${rawItem.timestamp || 0}|${String(rawItem.text).slice(0, 48)}`;
+        entry.nonBallMap.set(infoKey, { ...rawItem, _seq: entry.nonBallMap.size + 1 });
+      }
+      continue;
+    }
+    const item = normalizeCommentaryBall(rawItem);
+    const innId = Number(item.innings_id || entry.bestMini?.inningsId || 1);
+    if (!entry.ballsByInnings.has(innId)) {
+      entry.ballsByInnings.set(innId, new Map());
+    }
+    const innMap = entry.ballsByInnings.get(innId);
+    const ballKey = getCommentaryBallKey(item);
+    const canonSig = getCanonicalBallSignature(item);
+    const existing = innMap.get(ballKey);
+    if (!existing && canonSig && entry.canonicalSeen.has(canonSig)) {
+      continue;
+    }
+    if (canonSig) entry.canonicalSeen.add(canonSig);
+    innMap.set(ballKey, { ...item, _seq: existing?._seq ?? innMap.size + 1 });
+  }
+
+  const combinedBalls = [];
+  entry.ballsByInnings.forEach(innMap => innMap.forEach(ball => combinedBalls.push(ball)));
+  combinedBalls.sort((a, b) => {
+    const innDiff = Number(b.innings_id || 1) - Number(a.innings_id || 1);
+    if (innDiff !== 0) return innDiff;
+    const ca = parseBallCoordinate(a.ball);
+    const cb = parseBallCoordinate(b.ball);
+    if (ca.valid && cb.valid && ca.overIdx !== cb.overIdx) return cb.overIdx - ca.overIdx;
+    const tsA = Number(a.timestamp || 0);
+    const tsB = Number(b.timestamp || 0);
+    if (tsA && tsB && tsA !== tsB) return tsB - tsA;
+    if (ca.valid && cb.valid && ca.ballPart !== cb.ballPart) return cb.ballPart - ca.ballPart;
+    return Number(b._seq || 0) - Number(a._seq || 0);
+  });
+
+  const infoItems = [...entry.nonBallMap.values()].sort((a, b) => {
+    const tsDiff = Number(b.timestamp || 0) - Number(a.timestamp || 0);
+    if (tsDiff !== 0) return tsDiff;
+    return Number(b._seq || 0) - Number(a._seq || 0);
+  });
+
+  return {
+    mini: entry.bestMini,
+    commentaryItems: [...combinedBalls, ...infoItems]
+  };
+}
+
+function getActiveInningsBalls(commentaryItems = [], mini = null, explicitInningsId = null, matchId = null) {
+  const targetInnings = Number(explicitInningsId || mini?.inningsId || 0);
+  const storedMap = matchId
+    ? matchLiveProgressionCache.get(String(matchId))?.ballsByInnings.get(targetInnings)
+    : null;
+
+  const rawFromList = (Array.isArray(commentaryItems) ? commentaryItems : []).filter(item => item && item.type === "ball");
+  const sourcePool = [];
+  if (storedMap && storedMap.size) storedMap.forEach(item => sourcePool.push(item));
+  rawFromList.forEach(item => sourcePool.push(item));
+  if (!sourcePool.length) return [];
+
+  const resolvedInnings = targetInnings > 0 ? targetInnings : Number(rawFromList[0]?.innings_id || sourcePool[0]?.innings_id || 1);
+  const filtered = sourcePool.filter(item => Number(item.innings_id || resolvedInnings) === resolvedInnings);
+  if (!filtered.length) return [];
+
+  const seen = new Map();
+  filtered.forEach(item => {
+    const key = getCommentaryBallKey(item);
+    if (!seen.has(key)) seen.set(key, item);
+  });
+
+  const chronological = [...seen.values()];
+  chronological.sort((a, b) => {
+    const ca = parseBallCoordinate(a.ball);
+    const cb = parseBallCoordinate(b.ball);
+    if (ca.valid && cb.valid && ca.overIdx !== cb.overIdx) return ca.overIdx - cb.overIdx;
+    const tsA = Number(a.timestamp || 0);
+    const tsB = Number(b.timestamp || 0);
+    if (tsA && tsB && tsA !== tsB) return tsA - tsB;
+    if (ca.valid && cb.valid && ca.ballPart !== cb.ballPart) return ca.ballPart - cb.ballPart;
+    return Number(a._seq || 0) - Number(b._seq || 0);
+  });
+  return chronological;
+}
+
+function groupBallsIntoOvers(balls = [], scoreOvBalls = -1) {
+  const groups = new Map();
+  balls.forEach(item => {
+    const coord = parseBallCoordinate(item.ball);
+    if (!coord.valid || coord.overIdx < 0) return;
+    const overIdx = coord.overIdx;
+    const displayOverNumber = overIdx + 1;
+    if (!groups.has(overIdx)) {
+      groups.set(overIdx, {
+        overIdx,
+        displayOverNumber,
+        deliveries: [],
+        legalBallCount: 0,
+        totalRuns: 0,
+        isCurrent: false,
+        isComplete: false
+      });
+    }
+    const group = groups.get(overIdx);
+    group.deliveries.push(item);
+    if (isLegalDelivery(item)) group.legalBallCount += 1;
+    group.totalRuns += parseDeliveryRuns(item);
+  });
+
+  const sorted = [...groups.values()].sort((a, b) => a.overIdx - b.overIdx);
+  const expectedFromScore = scoreOvBalls > 0
+    ? (scoreOvBalls % 6 === 0 ? scoreOvBalls / 6 : Math.floor(scoreOvBalls / 6) + 1)
+    : 0;
+  const latestBallOver = sorted.length ? sorted[sorted.length - 1].displayOverNumber : 0;
+  const currentOverNumber = Math.max(expectedFromScore, latestBallOver);
+
+  sorted.forEach(group => {
+    group.isCurrent = currentOverNumber > 0 && group.displayOverNumber === currentOverNumber;
+    group.isComplete = group.legalBallCount >= 6 || (scoreOvBalls > 0 && scoreOvBalls >= group.displayOverNumber * 6);
+  });
+
+  return {
+    allOversGroups: sorted,
+    currentOverNumber,
+    currentOverGroup: currentOverNumber > 0
+      ? (sorted.find(g => g.displayOverNumber === currentOverNumber) || null)
+      : null
+  };
+}
+
+function ballCountToOversDisplay(totalBalls) {
+  if (!Number.isFinite(totalBalls) || totalBalls < 0) return null;
+  const completed = Math.floor(totalBalls / 6);
+  const rem = totalBalls % 6;
+  return rem === 0 ? `${completed}.0` : `${completed}.${rem}`;
+}
+
+function reconcilePendingDeliveriesDisplay(inningsInfo, activeBalls = [], kind = "Live") {
+  if (!inningsInfo || kind !== "Live" || !Array.isArray(activeBalls) || !activeBalls.length) {
+    return inningsInfo;
+  }
+  const left = inningsInfo.leftTeam;
+  if (!left || left.runs === null || left.runs === undefined) return inningsInfo;
+
+  const baseBalls = oversToBallCount(left.overs);
+  if (baseBalls < 0) return inningsInfo;
+
+  const targetInn = Number(inningsInfo.inningsNumber || 1);
+  const aheadLegalBalls = [];
+  let maxLegalCoord = baseBalls;
+
+  activeBalls.forEach(item => {
+    if (Number(item?.innings_id || targetInn) !== targetInn) return;
+    if (!isLegalDelivery(item)) return;
+    const coord = parseBallCoordinate(item.ball);
+    if (!coord.valid || coord.ballPart < 1 || coord.ballPart > 6) return;
+    const seq = coord.overIdx * 6 + coord.ballPart;
+    if (seq > baseBalls && seq <= baseBalls + 6) {
+      aheadLegalBalls.push(item);
+      if (seq > maxLegalCoord) maxLegalCoord = seq;
+    }
+  });
+
+  if (!aheadLegalBalls.length || maxLegalCoord <= baseBalls) return inningsInfo;
+
+  const deltaRuns = aheadLegalBalls.reduce((sum, item) => sum + parseDeliveryRuns(item), 0);
+  const deltaWkts = aheadLegalBalls.reduce((sum, item) => sum + (item.is_wicket ? 1 : 0), 0);
+  const updatedLeft = {
+    ...left,
+    runs: Number(left.runs) + deltaRuns,
+    wickets: left.wickets !== null && left.wickets !== undefined ? Math.min(10, Number(left.wickets) + deltaWkts) : left.wickets,
+    overs: ballCountToOversDisplay(maxLegalCoord) || left.overs
+  };
+
+  return {
+    ...inningsInfo,
+    leftTeam: updatedLeft
+  };
+}
+
+function parseRecentOvsStats(raw = "") {
+  const txt = String(raw || "").trim();
+  if (!txt) return [];
+  return txt
+    .split("|")
+    .map(part => part.replace(/\.\.\./g, "").trim())
+    .filter(Boolean)
+    .map(seg => seg.split(/\s+/).filter(Boolean))
+    .filter(tokens => tokens.length > 0);
+}
+
+function formatLocalUpdateClock(rawUpdated) {
+  const num = Number(rawUpdated || 0);
+  const ts = num > 1e12 ? num : (num > 1e9 ? num * 1000 : Date.now());
+  const userTz = getUserLocalTimeZone();
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+      ...(userTz ? { timeZone: userTz } : {})
+    }).format(new Date(ts)).replace(/\b(am|pm)\b/gi, m => m.toUpperCase());
+  } catch {
+    return "";
+  }
 }
 
 function stripDismissalFromText(text = "") {
@@ -2062,14 +1782,10 @@ function stripDismissalFromText(text = "") {
 
 function parseLastWicketInfo(mini, data, inningsNumber, activeBatters = []) {
   const activeWkts = mini?.batTeam?.teamWkts;
-  if (activeWkts !== undefined && activeWkts !== null && Number(activeWkts) === 0) {
-    return null;
-  }
+  if (activeWkts !== undefined && activeWkts !== null && Number(activeWkts) === 0) return null;
 
   const activeNames = new Set(
-    (Array.isArray(activeBatters) ? activeBatters : [])
-      .map(b => normalizePlayerName(b?.name || ""))
-      .filter(Boolean)
+    (Array.isArray(activeBatters) ? activeBatters : []).map(b => normalizePlayerName(b?.name || "")).filter(Boolean)
   );
   if (mini?.batsmanStriker?.name) activeNames.add(normalizePlayerName(mini.batsmanStriker.name));
   if (mini?.batsmanNonStriker?.name) activeNames.add(normalizePlayerName(mini.batsmanNonStriker.name));
@@ -2085,48 +1801,27 @@ function parseLastWicketInfo(mini, data, inningsNumber, activeBatters = []) {
     if (fullMatch) {
       const cleanName = stripDismissalFromText(fullMatch[1].trim());
       if (isNotActiveBatter(cleanName)) {
-        return {
-          name: cleanName,
-          dismissal: fullMatch[2].trim(),
-          runs: fullMatch[3],
-          balls: fullMatch[4],
-          scoreContext: (fullMatch[5] || "").trim()
-        };
+        return { name: cleanName, runs: fullMatch[3], balls: fullMatch[4] };
       }
       return null;
     }
-
     const simpleMatch = raw.match(/^(.+?)\s+(\d+)\((\d+)\)(?:\s*-\s*(.+))?$/);
     if (simpleMatch) {
       const cleanName = stripDismissalFromText(simpleMatch[1].trim());
       if (isNotActiveBatter(cleanName)) {
-        return {
-          name: cleanName,
-          dismissal: "",
-          runs: simpleMatch[2],
-          balls: simpleMatch[3],
-          scoreContext: (simpleMatch[4] || "").trim()
-        };
+        return { name: cleanName, runs: simpleMatch[2], balls: simpleMatch[3] };
       }
       return null;
     }
-
     const fallbackName = stripDismissalFromText(raw);
     if (isNotActiveBatter(fallbackName)) {
-      return {
-        name: fallbackName,
-        dismissal: "",
-        runs: null,
-        balls: null,
-        scoreContext: ""
-      };
+      return { name: fallbackName, runs: null, balls: null };
     }
     return null;
   }
 
   const batting = Array.isArray(data?.batting) ? data.batting : [];
-  const csWkts = data?.current_score?.wickets;
-  if (inningsNumber >= 1 && (csWkts === undefined || Number(csWkts) > 0)) {
+  if (inningsNumber >= 1) {
     const dismissed = batting.filter(p => {
       const d = String(p.dismissal || "").trim();
       return d && !/^(?:not out|batting|retired hurt)$/i.test(d) && !/\bnot out\b/i.test(d);
@@ -2134,17 +1829,10 @@ function parseLastWicketInfo(mini, data, inningsNumber, activeBatters = []) {
     if (dismissed.length) {
       const last = dismissed[dismissed.length - 1];
       if (isNotActiveBatter(last.name)) {
-        return {
-          name: last.name,
-          dismissal: last.dismissal,
-          runs: last.runs,
-          balls: last.balls,
-          scoreContext: ""
-        };
+        return { name: last.name, runs: last.runs, balls: last.balls };
       }
     }
   }
-
   return null;
 }
 
@@ -2174,221 +1862,98 @@ function extractActiveBatters(mini, data, kind) {
       });
     }
   }
-
   if (!list.length && kind === "Live") {
     const batting = Array.isArray(data?.batting) ? data.batting : [];
-    const notOut = batting.filter(p => /\b(?:not out|batting)\b/i.test(String(p.dismissal || ""))).slice(0, 2);
-    notOut.forEach((p, idx) => {
-      list.push({
-        name: p.name,
-        runs: p.runs ?? 0,
-        balls: p.balls ?? 0,
-        fours: p.fours ?? 0,
-        sixes: p.sixes ?? 0,
-        sr: p.sr ?? "—",
-        isStriker: idx === 0
+    batting
+      .filter(p => /\b(?:not out|batting)\b/i.test(String(p.dismissal || "")))
+      .slice(0, 2)
+      .forEach((p, idx) => {
+        list.push({
+          name: p.name,
+          runs: p.runs ?? 0,
+          balls: p.balls ?? 0,
+          fours: p.fours ?? 0,
+          sixes: p.sixes ?? 0,
+          sr: p.sr ?? "—",
+          isStriker: idx === 0
+        });
       });
-    });
   }
-
   return list;
 }
 
-function formatOrdinalInnings(num) {
-  const n = Number(num);
-  if (!Number.isFinite(n) || n <= 0) return "—";
-  if (n === 1) return "1st";
-  if (n === 2) return "2nd";
-  if (n === 3) return "3rd";
-  return `${n}th`;
-}
+function extractCurrentBowlers(mini = null, data = {}, inningsInfo = null, kind = "Live") {
+  const result = [];
+  const miniInningsId = Number(mini?.inningsId || 0);
+  const activeInningsId = Number(inningsInfo?.inningsNumber || 0);
+  const miniSameInnings = !(miniInningsId > 0 && activeInningsId > 0 && miniInningsId !== activeInningsId);
+  const bowlingList = Array.isArray(data?.bowling) ? data.bowling : [];
 
-function extractPowerplayInfo(match = {}, data = {}, mini = null, inningsInfo = null, kind = "Live") {
-  // 1. Prefer explicit API Powerplay data when provided
-  const rawPp =
-    mini?.ppData ||
-    mini?.powerPlay ||
-    mini?.powerplay ||
-    mini?.pp ||
-    data?.ppData ||
-    data?.powerPlay ||
-    data?.powerplay ||
-    data?.pp ||
-    null;
+  const findFullBowler = name => {
+    const norm = normalizePlayerName(name || "");
+    if (!norm) return null;
+    return bowlingList.find(b => normalizePlayerName(b?.name || "") === norm) || null;
+  };
 
-  if (rawPp && typeof rawPp === "object") {
-    const ppList = Array.isArray(rawPp.pp) ? rawPp.pp : (Array.isArray(rawPp) ? rawPp : null);
-    const activeItem = ppList
-      ? (ppList.find(item => item && (item.isActive || /active|live|progress/i.test(String(item.status || "")))) || ppList[ppList.length - 1])
-      : rawPp;
-
-    if (activeItem && typeof activeItem === "object") {
-      const ppType = String(activeItem.ppType || activeItem.label || activeItem.name || "PP").trim().toUpperCase();
-      const ovFrom = activeItem.ovrFrom ?? activeItem.from ?? null;
-      const ovTo = activeItem.ovrTo ?? activeItem.to ?? null;
-      const runs = activeItem.runsScored ?? activeItem.runs ?? null;
-      const wkts = activeItem.wickets ?? null;
-      const isCompletedExplicit = /complete/i.test(String(activeItem.status || "")) || activeItem.isCompleted === true;
-      const isActiveExplicit = activeItem.isActive === true || !isCompletedExplicit;
-      const rangeText = ovFrom !== null && ovTo !== null ? `Ov ${ovFrom}–${ovTo}` : "";
-      const scoreText = runs !== null && runs !== undefined
-        ? `${runs}${wkts !== null && wkts !== undefined ? `/${wkts}` : " runs"}`
-        : "";
-
-      return {
-        isActive: isActiveExplicit,
-        shortLabel: isActiveExplicit ? ppType : `${ppType} Done`,
-        badgeText: isActiveExplicit ? `${ppType} · ACTIVE` : `${ppType} · COMPLETED`,
-        rangeText,
-        progressText: scoreText,
-        titleText: `${ppType} · ${isActiveExplicit ? "Active" : "Completed"}${rangeText ? ` (${rangeText})` : ""}${scoreText ? ` · ${scoreText}` : ""}`,
-        tone: isActiveExplicit ? "active" : "completed"
-      };
+  if (mini && kind !== "Upcoming" && miniSameInnings) {
+    if (mini.bowlerStriker && String(mini.bowlerStriker.name || "").trim()) {
+      const full = findFullBowler(mini.bowlerStriker.name);
+      result.push({
+        name: mini.bowlerStriker.name,
+        overs: mini.bowlerStriker.overs ?? full?.overs ?? "—",
+        maidens: mini.bowlerStriker.maidens ?? full?.maidens ?? 0,
+        runs: mini.bowlerStriker.runs ?? full?.runs ?? "—",
+        wickets: mini.bowlerStriker.wickets ?? full?.wickets ?? 0,
+        eco: mini.bowlerStriker.economy ?? full?.econ ?? full?.eco ?? "—",
+        wides: full?.wides ?? 0,
+        noBalls: full?.no_balls ?? 0,
+        active: true
+      });
+    }
+    if (mini.bowlerNonStriker && String(mini.bowlerNonStriker.name || "").trim()) {
+      const full = findFullBowler(mini.bowlerNonStriker.name);
+      result.push({
+        name: mini.bowlerNonStriker.name,
+        overs: mini.bowlerNonStriker.overs ?? full?.overs ?? "—",
+        maidens: mini.bowlerNonStriker.maidens ?? full?.maidens ?? 0,
+        runs: mini.bowlerNonStriker.runs ?? full?.runs ?? "—",
+        wickets: mini.bowlerNonStriker.wickets ?? full?.wickets ?? 0,
+        eco: mini.bowlerNonStriker.economy ?? full?.econ ?? full?.eco ?? "—",
+        wides: full?.wides ?? 0,
+        noBalls: full?.no_balls ?? 0,
+        active: false
+      });
     }
   }
 
-  // 2. Otherwise derive ONLY when format, active match state, innings, and overs are reliably established
-  const state = String(mini?.matchScoreDetails?.state || "").trim().toLowerCase();
-  const statusStr = String(
-    mini?.customStatus ||
-    mini?.matchScoreDetails?.customStatus ||
-    mini?.status ||
-    data?.status ||
-    match?.status ||
-    ""
-  ).trim();
-  const isCompletedState =
-    kind === "Completed" ||
-    state === "complete" ||
-    /\b(won by|match tied|no result|abandoned)\b/i.test(statusStr);
-  const isUpcomingState =
-    kind === "Upcoming" ||
-    state === "upcoming" ||
-    state === "preview" ||
-    !inningsInfo ||
-    inningsInfo.inningsNumber < 1;
-
-  if (kind !== "Live" || isCompletedState || isUpcomingState) {
-    return null;
+  if (!result.length && bowlingList.length) {
+    bowlingList.slice(0, 2).forEach((b, idx) => {
+      if (b && b.name) {
+        result.push({
+          name: b.name,
+          overs: b.overs ?? "—",
+          maidens: b.maidens ?? 0,
+          runs: b.runs ?? "—",
+          wickets: b.wickets ?? 0,
+          eco: b.economy ?? b.econ ?? b.eco ?? "—",
+          wides: b.wides ?? 0,
+          noBalls: b.no_balls ?? 0,
+          active: idx === 0
+        });
+      }
+    });
   }
-
-  const format = String(
-    mini?.matchScoreDetails?.matchFormat ||
-    data?.matchFormat ||
-    data?.match_type ||
-    ""
-  ).trim().toUpperCase();
-
-  // Do not apply Powerplay rules to Test/First-Class or unknown/short-over formats
-  if (!format || format === "TEST" || format === "FC" || format === "FIRST CLASS" || format === "MULTI DAY") {
-    return null;
-  }
-
-  // Do not assume standard Powerplay overs when match overs are reduced / DLS revised
-  if (/\b(reduced|revised|dls|duckworth)\b/i.test(statusStr) || /\b\d+\s*overs?\s*(?:match|contest|per\s*side)\b/i.test(statusStr)) {
-    return null;
-  }
-
-  const oversRaw = inningsInfo.leftTeam?.overs;
-  const ovBalls = oversToBallCount(oversRaw);
-  if (ovBalls < 0) return null;
-
-  // Guard against pre-play 0.0 overs before an active bowler/batter exists
-  const playStarted = ovBalls > 0 || Boolean(mini?.batsmanStriker?.name && mini?.bowlerStriker?.name);
-  if (!playStarted) return null;
-
-  const oversDisplay = String(oversRaw).trim();
-
-  if (format === "T20" || format === "T20I") {
-    if (ovBalls < 36) {
-      return {
-        isActive: true,
-        shortLabel: "PP",
-        badgeText: "PP 1 · ACTIVE",
-        rangeText: "Ov 1–6",
-        progressText: `${oversDisplay} / 6 ov`,
-        titleText: `Powerplay Active (Ov 1–6 · ${oversDisplay} ov)`,
-        tone: "active"
-      };
-    }
-    const atSixExact = ovBalls === 36 && inningsInfo.leftTeam?.runs !== null && inningsInfo.leftTeam?.runs !== undefined;
-    const scoreAtSix = atSixExact
-      ? `${inningsInfo.leftTeam.runs}${inningsInfo.leftTeam.wickets !== null && inningsInfo.leftTeam.wickets !== undefined ? `/${inningsInfo.leftTeam.wickets}` : ""}`
-      : "";
-    return {
-      isActive: false,
-      shortLabel: "PP Done",
-      badgeText: "PP COMPLETED",
-      rangeText: "Ov 1–6",
-      progressText: scoreAtSix,
-      titleText: `Powerplay Completed (Ov 1–6)${scoreAtSix ? ` · ${scoreAtSix}` : ""}`,
-      tone: "completed"
-    };
-  }
-
-  if (format === "ODI") {
-    if (ovBalls < 60) {
-      return {
-        isActive: true,
-        shortLabel: "PP1",
-        badgeText: "PP 1 · ACTIVE",
-        rangeText: "Ov 1–10",
-        progressText: `${oversDisplay} / 10 ov`,
-        titleText: `Powerplay 1 Active (Ov 1–10 · ${oversDisplay} ov)`,
-        tone: "active"
-      };
-    }
-    if (ovBalls < 240) {
-      return {
-        isActive: true,
-        shortLabel: "PP2",
-        badgeText: "PP 2 · ACTIVE",
-        rangeText: "Ov 11–40",
-        progressText: `${oversDisplay} / 40 ov`,
-        titleText: `Powerplay 2 Active (Ov 11–40 · ${oversDisplay} ov)`,
-        tone: "active"
-      };
-    }
-    if (ovBalls < 300) {
-      return {
-        isActive: true,
-        shortLabel: "PP3",
-        badgeText: "PP 3 · ACTIVE",
-        rangeText: "Ov 41–50",
-        progressText: `${oversDisplay} / 50 ov`,
-        titleText: `Powerplay 3 Active (Ov 41–50 · ${oversDisplay} ov)`,
-        tone: "active"
-      };
-    }
-    return {
-      isActive: false,
-      shortLabel: "PP Done",
-      badgeText: "PP COMPLETED",
-      rangeText: "Ov 1–50",
-      progressText: "",
-      titleText: "Powerplays Completed (Ov 1–50)",
-      tone: "completed"
-    };
-  }
-
-  return null;
+  return result;
 }
 
 function extractChaseMetrics(mini, data, inningsInfo, kind) {
   const inningsNumber = Number(inningsInfo?.inningsNumber || 0);
   const state = String(mini?.matchScoreDetails?.state || "").trim().toLowerCase();
   const statusStr = String(
-    mini?.customStatus ||
-    mini?.matchScoreDetails?.customStatus ||
-    mini?.status ||
-    data?.status ||
-    ""
+    mini?.customStatus || mini?.matchScoreDetails?.customStatus || mini?.status || data?.status || ""
   );
   const isEffectivelyCompleted =
-    kind === "Completed" ||
-    state === "complete" ||
-    /\b(won by|match tied|no result|abandoned)\b/i.test(statusStr);
-
+    kind === "Completed" || state === "complete" || /\b(won by|match tied|no result|abandoned)\b/i.test(statusStr);
   const format = String(mini?.matchScoreDetails?.matchFormat || data?.matchFormat || "").trim().toUpperCase();
   const isTestFormat = format === "TEST" || format === "FC" || format === "FIRST CLASS";
   const target = mini?.target !== undefined && mini?.target !== null && Number(mini.target) > 0
@@ -2396,2714 +1961,2922 @@ function extractChaseMetrics(mini, data, inningsInfo, kind) {
     : null;
   const crr = mini?.currentRunRate ?? data?.run_rate ?? null;
   const rrr = mini?.requiredRunRate && Number(mini.requiredRunRate) > 0 ? mini.requiredRunRate : null;
-
   const isLimitedOversSecond = !isTestFormat && inningsNumber >= 2;
   const isTestChase = isTestFormat && (target !== null || /\bneed\s+\d+\s+runs?\b/i.test(statusStr));
   const isChaseInnings = isLimitedOversSecond || isTestChase;
 
-  if (!isChaseInnings) {
-    return {
-      inningsNumber,
-      isEffectivelyCompleted,
-      isChaseInnings: false,
-      runsNeeded: null,
-      ballsRemaining: null,
-      crr,
-      rrr: null,
-      target: null
-    };
-  }
-
   let runsNeeded = null;
   let ballsRemaining = null;
-
-  const needMatch = statusStr.match(/need\s+(\d+)\s+runs?\s+(?:in|off)\s+(\d+)\s+balls?/i);
-  if (needMatch && !isEffectivelyCompleted) {
-    runsNeeded = Number(needMatch[1]);
-    ballsRemaining = Number(needMatch[2]);
-  } else if (!isEffectivelyCompleted) {
-    const needRunsOnly = statusStr.match(/need\s+(\d+)\s+runs?/i);
-    if (needRunsOnly) {
-      runsNeeded = Number(needRunsOnly[1]);
-    } else if (mini?.remRunsToWin !== undefined && mini?.remRunsToWin !== null && Number(mini.remRunsToWin) > 0) {
-      runsNeeded = Number(mini.remRunsToWin);
-    } else if (target !== null && inningsInfo.leftTeam.runs !== null) {
-      runsNeeded = Math.max(0, target - Number(inningsInfo.leftTeam.runs));
-    }
-
-    const isShortened = /\b(reduced|revised|dls|duckworth)\b/i.test(statusStr);
-    const hasReliableChaseLimit = !isTestFormat && !isShortened && target !== null && target > 0;
-    const maxBalls = hasReliableChaseLimit && (format === "T20" || format === "T20I")
-      ? 120
-      : (hasReliableChaseLimit && format === "ODI" ? 300 : null);
-    const rawBallNbr = inningsInfo.leftTeam.ballNbr;
-    const derivedBalls = rawBallNbr !== null && rawBallNbr !== undefined
-      ? Number(rawBallNbr)
-      : oversToBallCount(inningsInfo.leftTeam.overs);
-    if (maxBalls && derivedBalls >= 0) {
-      ballsRemaining = Math.max(0, maxBalls - derivedBalls);
-    }
-  }
-
-  return {
-    inningsNumber,
-    isEffectivelyCompleted,
-    isChaseInnings: true,
-    runsNeeded,
-    ballsRemaining,
-    crr,
-    rrr,
-    target
-  };
-}
-
-function buildMatchupHeaderData(match = {}, data = {}, fallbackTitle = "Match Centre") {
-  const teams = Array.isArray(data.teams) && data.teams.length >= 2
-    ? data.teams
-    : (Array.isArray(match.teams) ? match.teams : []);
-  const teamDetails = Array.isArray(data.team_details) && data.team_details.length >= 2
-    ? data.team_details
-    : (Array.isArray(match.team_details) ? match.team_details : []);
-
-  if (teams.length >= 2 || teamDetails.length >= 2) {
-    const buildSide = idx => {
-      const detail = teamDetails[idx] || {};
-      const fullName = String(teams[idx] || detail.name || `T${idx + 1}`).trim();
-      const identity = resolveTeamIdentity(fullName, detail);
-      return {
-        fullName: identity.displayName,
-        shortName: identity.shortName,
-        detail
-      };
-    };
-    const leftTeam = buildSide(0);
-    const rightTeam = buildSide(1);
-    return {
-      label: `${leftTeam.shortName} vs ${rightTeam.shortName}`,
-      leftTeam,
-      rightTeam
-    };
-  }
-
-  return {
-    label: String(fallbackTitle || "Match Centre").trim(),
-    leftTeam: null,
-    rightTeam: null
-  };
-}
-
-function renderMcTopbar(matchup = "Match Centre", badgeLabel = "", badgeClass = "") {
-  const matchupData = typeof matchup === "string"
-    ? { label: matchup, leftTeam: null, rightTeam: null }
-    : (matchup || { label: "Match Centre", leftTeam: null, rightTeam: null });
-
-  const titleMarkup = matchupData.leftTeam && matchupData.rightTeam
-    ? `
-      <span class="mc-top-team">
-        ${renderTeamLogoMarkup(matchupData.leftTeam.fullName, matchupData.leftTeam.detail, { size: "xs", decorative: true })}
-        <span class="mc-top-code">${escapeHTML(matchupData.leftTeam.shortName)}</span>
-      </span>
-      <span class="mc-top-vs" aria-hidden="true">vs</span>
-      <span class="mc-top-team">
-        ${renderTeamLogoMarkup(matchupData.rightTeam.fullName, matchupData.rightTeam.detail, { size: "xs", decorative: true })}
-        <span class="mc-top-code">${escapeHTML(matchupData.rightTeam.shortName)}</span>
-      </span>`
-    : `<span class="mc-top-matchup">${escapeHTML(matchupData.label)}</span>`;
-
-  return `
-    <div class="mc-topbar" id="mcTopbar">
-      <button type="button" class="mc-top-back-btn" id="mcTopBackBtn" aria-label="Back to previous screen">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M19 12H5"/>
-          <path d="m12 19-7-7 7-7"/>
-        </svg>
-      </button>
-      <div class="mc-top-title-wrap" aria-label="${escapeHTML(matchupData.label)}">
-        ${titleMarkup}
-      </div>
-      ${badgeLabel
-        ? `<span class="mc-top-status ${escapeHTML(badgeClass)}" id="mcHeaderBadge">${escapeHTML(badgeLabel)}</span>`
-        : `<span class="mc-top-status-spacer" aria-hidden="true"></span>`}
-    </div>`;
-}
-
-function renderScoreStripTeamSide(team, side, powerplay = null) {
-  const hasScore = team.runs !== null && team.runs !== undefined;
-  const scoreDisplay = hasScore
-    ? `${team.runs}${team.wickets !== null && team.wickets !== undefined ? `/${team.wickets}` : ""}`
-    : "";
-  const oversDisplay = team.overs !== null && team.overs !== undefined ? `${team.overs} ov` : "";
-  const emblem = renderTeamLogoMarkup(team.fullName || team.short, team.detail || {}, { size: "sm" });
-  const ppInline = side === "left" && hasScore && powerplay
-    ? `<span class="mc-pp-badge is-${escapeHTML(powerplay.tone)}" title="${escapeHTML(powerplay.titleText || powerplay.badgeText)}" aria-label="${escapeHTML(powerplay.titleText || powerplay.badgeText)}">${escapeHTML(powerplay.shortLabel || powerplay.badgeText)}</span>`
-    : "";
-
-  return `
-    <div class="tv-strip-team tv-strip-${side} ${team.isBatting ? "is-batting" : ""}">
-      <div class="tv-strip-team-head">
-        ${side === "left" ? emblem : ""}
-        <span class="tv-strip-short" title="${escapeHTML(team.fullName)}">${escapeHTML(team.short)}</span>
-        ${team.isBatting ? '<span class="tv-strip-bat-dot" aria-label="Batting"></span>' : ""}
-        ${side === "right" ? emblem : ""}
-      </div>
-      ${hasScore
-        ? `<div class="tv-strip-score-group">
-            <strong class="tv-strip-score">${escapeHTML(scoreDisplay)}</strong>
-            ${oversDisplay ? `<span class="tv-strip-overs">${escapeHTML(oversDisplay)}</span>` : ""}
-            ${ppInline}
-          </div>`
-        : ""}
-    </div>`;
-}
-
-function getCommentaryBallKey(item) {
-  if (!item || typeof item !== "object") return "";
-  const delivId = String(item.delivery_id ?? "").trim();
-  if (delivId) return delivId;
-  const inn = item.innings_id ?? "";
-  const ball = item.ball ?? "";
-  const ts = item.timestamp ?? "";
-  const res = item.result ?? "";
-  const txt = String(item.text || "").slice(0, 40);
-  return `${inn}|${ball}|${ts}|${res}|${txt}`;
-}
-
-function isLegalDelivery(item) {
-  if (!item || typeof item !== "object") return false;
-  if (typeof item.is_legal_delivery === "boolean") {
-    return item.is_legal_delivery;
-  }
-  const delivType = String(item.delivery_type || "").trim().toLowerCase();
-  if (delivType === "wide" || delivType === "noball" || delivType === "no_ball" || delivType === "no-ball") {
-    return false;
-  }
-  const res = String(item.result ?? "").trim().toUpperCase();
-  if (res.startsWith("WD") || res.startsWith("NB")) {
-    return false;
-  }
-  return true;
-}
-
-function parseBallCoordinate(ballVal) {
-  const raw = String(ballVal ?? "").trim();
-  const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
-  if (!match) return { valid: false, overIdx: -1, ballPart: -1 };
-  return {
-    valid: true,
-    overIdx: Number(match[1]),
-    ballPart: Number(match[2] ?? 0)
-  };
-}
-
-function getMiniProgressionRank(mini) {
-  if (!mini || typeof mini !== "object") return null;
-  const list = Array.isArray(mini.matchScoreDetails?.inningsScoreList) ? mini.matchScoreDetails.inningsScoreList : [];
-  const inningsId = Number(mini.inningsId || list[list.length - 1]?.inningsId || 0);
-  const ovBalls = oversToBallCount(mini.overs);
-  const runs = Number(mini.batTeam?.teamScore ?? -1);
-  const wickets = Number(mini.batTeam?.teamWkts ?? -1);
-  const ts = Number(mini.timestamp || 0);
-  return { inningsId, ovBalls, runs, wickets, ts };
-}
-
-function pickFresherMini(incomingMini, existingMini) {
-  if (!incomingMini) return existingMini || null;
-  if (!existingMini) return incomingMini;
-  const a = getMiniProgressionRank(incomingMini);
-  const b = getMiniProgressionRank(existingMini);
-  if (a.inningsId !== b.inningsId) return a.inningsId > b.inningsId ? incomingMini : existingMini;
-  if (a.ovBalls >= 0 && b.ovBalls >= 0 && a.ovBalls !== b.ovBalls) {
-    return a.ovBalls > b.ovBalls ? incomingMini : existingMini;
-  }
-  if (a.runs !== b.runs) return a.runs > b.runs ? incomingMini : existingMini;
-  if (a.wickets !== b.wickets) return a.wickets > b.wickets ? incomingMini : existingMini;
-  if (a.ts && b.ts && a.ts !== b.ts) return a.ts > b.ts ? incomingMini : existingMini;
-  return incomingMini;
-}
-
-function mergeMatchCommentaryProgression(matchId, incomingMini = null, incomingCommentary = []) {
-  const key = String(matchId || "");
-  if (!key) {
-    return {
-      mini: incomingMini,
-      commentaryItems: Array.isArray(incomingCommentary) ? incomingCommentary : []
-    };
-  }
-
-  let entry = matchLiveProgressionCache.get(key);
-  if (!entry) {
-    entry = {
-      bestMini: null,
-      ballsByInnings: new Map(),
-      nonBallItems: []
-    };
-    matchLiveProgressionCache.set(key, entry);
-  }
-
-  entry.bestMini = pickFresherMini(incomingMini, entry.bestMini);
-
-  const items = Array.isArray(incomingCommentary) ? incomingCommentary : [];
-  const nonBalls = [];
-  // Commentary API returns newest-first; iterate from oldest to newest to assign stable chronological arrival order
-  for (let idx = items.length - 1; idx >= 0; idx -= 1) {
-    const item = items[idx];
-    if (!item || typeof item !== "object") continue;
-    if (item.type !== "ball") {
-      nonBalls.unshift(item);
-      continue;
-    }
-    const innId = Number(item.innings_id || entry.bestMini?.inningsId || 1);
-    if (!entry.ballsByInnings.has(innId)) {
-      entry.ballsByInnings.set(innId, new Map());
-    }
-    const innMap = entry.ballsByInnings.get(innId);
-    const ballKey = getCommentaryBallKey(item);
-    const existing = innMap.get(ballKey);
-    innMap.set(ballKey, {
-      ...item,
-      _seq: existing?._seq ?? innMap.size + 1
-    });
-  }
-  if (nonBalls.length) {
-    entry.nonBallItems = nonBalls;
-  }
-
-  const combinedBalls = [];
-  entry.ballsByInnings.forEach(innMap => {
-    innMap.forEach(ball => combinedBalls.push(ball));
-  });
-  // Keep newest-first ordering for Commentary tab compatibility
-  combinedBalls.sort((a, b) => {
-    const innDiff = Number(b.innings_id || 1) - Number(a.innings_id || 1);
-    if (innDiff !== 0) return innDiff;
-    const ca = parseBallCoordinate(a.ball);
-    const cb = parseBallCoordinate(b.ball);
-    if (ca.valid && cb.valid && ca.overIdx !== cb.overIdx) return cb.overIdx - ca.overIdx;
-    const tsA = Number(a.timestamp || 0);
-    const tsB = Number(b.timestamp || 0);
-    if (tsA && tsB && tsA !== tsB) return tsB - tsA;
-    if (ca.valid && cb.valid && ca.ballPart !== cb.ballPart) return cb.ballPart - ca.ballPart;
-    return Number(b._seq || 0) - Number(a._seq || 0);
-  });
-
-  return {
-    mini: entry.bestMini,
-    commentaryItems: [...combinedBalls, ...entry.nonBallItems]
-  };
-}
-
-function getActiveInningsBalls(commentaryItems = [], mini = null, explicitInningsId = null, matchId = null) {
-  const targetInnings = Number(explicitInningsId || mini?.inningsId || 0);
-  const storedMap = matchId
-    ? matchLiveProgressionCache.get(String(matchId))?.ballsByInnings.get(targetInnings)
-    : null;
-
-  const rawFromList = (Array.isArray(commentaryItems) ? commentaryItems : []).filter(item => item && item.type === "ball");
-  const sourcePool = [];
-  if (storedMap && storedMap.size) {
-    storedMap.forEach(item => sourcePool.push(item));
-  }
-  rawFromList.forEach(item => sourcePool.push(item));
-  if (!sourcePool.length) return [];
-
-  const resolvedInnings = targetInnings > 0 ? targetInnings : Number(rawFromList[0]?.innings_id || sourcePool[0]?.innings_id || 1);
-  // Strict active innings filtering — never fall back to an older innings' deliveries
-  const filtered = sourcePool.filter(item => Number(item.innings_id || resolvedInnings) === resolvedInnings);
-  if (!filtered.length) return [];
-
-  const seen = new Map();
-  filtered.forEach((item, idx) => {
-    const key = getCommentaryBallKey(item);
-    if (!seen.has(key)) {
-      seen.set(key, { item, reverseIdx: filtered.length - idx });
-    }
-  });
-
-  const chronological = [...seen.values()].map(v => v.item);
-  chronological.sort((a, b) => {
-    const ca = parseBallCoordinate(a.ball);
-    const cb = parseBallCoordinate(b.ball);
-    if (ca.valid && cb.valid && ca.overIdx !== cb.overIdx) return ca.overIdx - cb.overIdx;
-    const tsA = Number(a.timestamp || 0);
-    const tsB = Number(b.timestamp || 0);
-    if (tsA && tsB && tsA !== tsB) return tsA - tsB;
-    if (ca.valid && cb.valid && ca.ballPart !== cb.ballPart) return ca.ballPart - cb.ballPart;
-    return Number(a._seq || 0) - Number(b._seq || 0);
-  });
-  return chronological;
-}
-
-function getLatestEventBall(commentaryItems = [], mini = null, explicitInningsId = null, matchId = null) {
-  const pool = getActiveInningsBalls(commentaryItems, mini, explicitInningsId, matchId);
-  return pool.length ? pool[pool.length - 1] : null;
-}
-
-function formatLiveEventDisplay(ballItem, kind = "Live") {
-  if (!ballItem) {
-    if (kind === "Upcoming") {
-      return {
-        headline: "Match Scheduled",
-        subtitle: "Live ball events will appear once play starts",
-        ballLabel: "",
-        tone: "idle"
-      };
-    }
-    if (kind === "Completed") {
-      return {
-        headline: "Match Completed",
-        subtitle: "Final match summary below",
-        ballLabel: "",
-        tone: "idle"
-      };
-    }
-    return {
-      headline: "Waiting for Delivery",
-      subtitle: "Ball-by-ball updates sync automatically",
-      ballLabel: "",
-      tone: "idle"
-    };
-  }
-
-  const raw = String(ballItem.result ?? "").trim().toUpperCase();
-  let headline = raw || "Delivery";
-  let tone = "run";
-
-  if (raw === "0") {
-    headline = "DOT BALL";
-    tone = "dot";
-  } else if (raw === "1") {
-    headline = "1 Run";
-    tone = "run";
-  } else if (raw === "2") {
-    headline = "2 Runs";
-    tone = "run";
-  } else if (raw === "3") {
-    headline = "3 Runs";
-    tone = "run";
-  } else if (raw === "4") {
-    headline = "FOUR!";
-    tone = "four";
-  } else if (raw === "6") {
-    headline = "SIX!";
-    tone = "six";
-  } else if (raw === "W" || raw.startsWith("W+")) {
-    headline = "WICKET!";
-    tone = "wicket";
-  } else if (raw.startsWith("WD")) {
-    headline = raw === "WD" ? "WIDE" : `WIDE (${raw})`;
-    tone = "extra";
-  } else if (raw.startsWith("NB")) {
-    headline = raw === "NB" ? "NO BALL" : `NO BALL (${raw})`;
-    tone = "extra";
-  } else if (raw === "B" || raw.startsWith("B+")) {
-    headline = "BYE";
-    tone = "extra";
-  } else if (raw === "LB" || raw.startsWith("LB+")) {
-    headline = "LEG BYE";
-    tone = "extra";
-  } else if (/^\d+$/.test(raw)) {
-    const n = Number(raw);
-    headline = `${n} ${n === 1 ? "Run" : "Runs"}`;
-    tone = "run";
-  }
-
-  const bowler = String(ballItem.bowler || "").trim();
-  const ballNum = String(ballItem.ball || "").trim();
-  const textSnippet = String(ballItem.text || "").replace(/\s+/g, " ").trim();
-  let subtitle = bowler;
-  if (!subtitle && textSnippet) {
-    subtitle = textSnippet.length > 68 ? `${textSnippet.slice(0, 65)}...` : textSnippet;
-  }
-
-  return {
-    headline,
-    subtitle: subtitle || (ballNum ? `Ball ${ballNum}` : "Latest delivery"),
-    ballLabel: ballNum ? `Over ${ballNum}` : "",
-    tone
-  };
-}
-
-function parseDeliveryRuns(item) {
-  const raw = String(item?.result ?? "").trim().toUpperCase();
-  if (!raw || raw === "0" || raw === "W") return 0;
-  if (/^\d+$/.test(raw)) return Number(raw);
-  if (raw.startsWith("WD") || raw.startsWith("NB")) {
-    const extraMatch = raw.match(/(?:WD|NB)\s*\+\s*(\d+)|(?:WD|NB)(\d+)/);
-    const added = extraMatch ? Number(extraMatch[1] || extraMatch[2] || 0) : 0;
-    return 1 + added;
-  }
-  const suffixNum = raw.match(/^(?:B|LB|W)\s*\+?\s*(\d+)$/);
-  if (suffixNum) return Number(suffixNum[1]);
-  if (raw === "B" || raw === "LB") return 1;
-  return 0;
-}
-
-function groupBallsIntoOvers(balls = [], scoreOvBalls = -1) {
-  const groups = new Map();
-
-  balls.forEach(item => {
-    const coord = parseBallCoordinate(item.ball);
-    if (!coord.valid || coord.overIdx < 0) return;
-    const overIdx = coord.overIdx;
-    const displayOverNumber = overIdx + 1;
-    if (!groups.has(overIdx)) {
-      groups.set(overIdx, {
-        overIdx,
-        displayOverNumber,
-        overLabel: `Ov ${displayOverNumber}`,
-        deliveries: [],
-        legalBallCount: 0,
-        totalRuns: 0,
-        isCurrent: false,
-        isComplete: false,
-        isPartialOlder: false
-      });
-    }
-    const group = groups.get(overIdx);
-    group.deliveries.push(item);
-    if (isLegalDelivery(item)) {
-      group.legalBallCount += 1;
-    }
-    group.totalRuns += parseDeliveryRuns(item);
-  });
-
-  const sorted = [...groups.values()].sort((a, b) => a.overIdx - b.overIdx);
-  const expectedFromScore = scoreOvBalls > 0
-    ? (scoreOvBalls % 6 === 0 ? scoreOvBalls / 6 : Math.floor(scoreOvBalls / 6) + 1)
-    : 0;
-  const latestBallOver = sorted.length ? sorted[sorted.length - 1].displayOverNumber : 0;
-  const currentOverNumber = Math.max(expectedFromScore, latestBallOver);
-
-  sorted.forEach(group => {
-    group.isCurrent = currentOverNumber > 0 && group.displayOverNumber === currentOverNumber;
-    group.isComplete = group.legalBallCount >= 6 || (scoreOvBalls > 0 && scoreOvBalls >= group.displayOverNumber * 6);
-    group.isPartialOlder = !group.isCurrent && group.legalBallCount < 6 && group.displayOverNumber < currentOverNumber;
-  });
-
-  return {
-    allOversGroups: sorted,
-    currentOverNumber,
-    currentOverGroup: currentOverNumber > 0
-      ? (sorted.find(g => g.displayOverNumber === currentOverNumber) || null)
-      : null
-  };
-}
-
-function resolveRibbonState({ matchId = null, inningsInfo = null, mini = null, commentaryItems = [] }) {
-  const activeInningsId = Number(inningsInfo?.inningsNumber || mini?.inningsId || 0);
-  if (activeInningsId <= 0) {
-    return {
-      activeInningsId: 0,
-      allOversGroups: [],
-      currentOverNumber: 0,
-      currentOverGroup: null,
-      isSyncingCurrentOver: false
-    };
-  }
-
-  const activeBalls = getActiveInningsBalls(commentaryItems, mini, activeInningsId, matchId);
-  const leftOversBalls = oversToBallCount(inningsInfo?.leftTeam?.overs);
-  const miniOversBalls = Number(mini?.inningsId || activeInningsId) === activeInningsId
-    ? oversToBallCount(mini?.overs)
-    : -1;
-  const scoreOvBalls = Math.max(leftOversBalls, miniOversBalls);
-  const grouped = groupBallsIntoOvers(activeBalls, scoreOvBalls);
-
-  return {
-    activeInningsId,
-    allOversGroups: grouped.allOversGroups,
-    currentOverNumber: grouped.currentOverNumber,
-    currentOverGroup: grouped.currentOverGroup,
-    isSyncingCurrentOver: grouped.currentOverNumber > 0 && !grouped.currentOverGroup
-  };
-}
-
-function extractReliableOdds(data, mini) {
-  const candidates = [
-    mini?.winProbability,
-    mini?.win_probability,
-    mini?.odds,
-    mini?.projections,
-    mini?.prediction,
-    mini?.predictedScore,
-    data?.winProbability,
-    data?.win_probability,
-    data?.odds,
-    data?.projections,
-    data?.prediction
-  ];
-  for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== "object") continue;
-    const entries = Object.entries(candidate).filter(([, v]) => v !== null && v !== undefined && v !== "");
-    if (entries.length) return entries;
-  }
-  return null;
-}
-
-function updateLiveEventScreen(eventEl, latestBall, kind) {
-  if (!eventEl) return;
-
-  const isLive = kind === "Live";
-  const latestBallId = latestBall ? getCommentaryBallKey(latestBall) : null;
-  const isNewDelivery = Boolean(latestBallId && lastLiveEventDeliveryId && latestBallId !== lastLiveEventDeliveryId);
-  if (latestBallId) {
-    lastLiveEventDeliveryId = latestBallId;
-  }
-
-  const display = formatLiveEventDisplay(latestBall, kind);
-  const contextEl = eventEl.querySelector(".mc-live-event-context");
-  const liveTagEl = eventEl.querySelector(".mc-live-event-tag");
-  const centerEl = eventEl.querySelector(".mc-live-event-center");
-  const headlineEl = eventEl.querySelector(".mc-live-event-headline");
-  const subEl = eventEl.querySelector(".mc-live-event-sub");
-
-  if (contextEl) {
-    contextEl.textContent = display.ballLabel || (isLive ? "LIVE FEED" : kind.toUpperCase());
-  }
-
-  if (liveTagEl) {
-    if (isLive) {
-      liveTagEl.className = "mc-live-event-tag is-live";
-      liveTagEl.innerHTML = '<span class="mc-live-dot" aria-hidden="true"></span><span>LIVE</span>';
-      liveTagEl.hidden = false;
+  if (isChaseInnings && !isEffectivelyCompleted) {
+    const needMatch = statusStr.match(/need\s+(\d+)\s+runs?\s+(?:in|off)\s+(\d+)\s+balls?/i);
+    if (needMatch) {
+      runsNeeded = Number(needMatch[1]);
+      ballsRemaining = Number(needMatch[2]);
     } else {
-      liveTagEl.className = "mc-live-event-tag is-static";
-      liveTagEl.textContent = kind === "Completed" ? "FINISHED" : "UPCOMING";
-      liveTagEl.hidden = false;
+      const needRunsOnly = statusStr.match(/need\s+(\d+)\s+runs?/i);
+      if (needRunsOnly) runsNeeded = Number(needRunsOnly[1]);
+      else if (mini?.remRunsToWin !== undefined && mini?.remRunsToWin !== null && Number(mini.remRunsToWin) > 0) {
+        runsNeeded = Number(mini.remRunsToWin);
+      } else if (target !== null && inningsInfo?.leftTeam?.runs !== null && inningsInfo?.leftTeam?.runs !== undefined) {
+        runsNeeded = Math.max(0, target - Number(inningsInfo.leftTeam.runs));
+      }
+      const maxBalls = (format === "T20" || format === "T20I") ? 120 : (format === "ODI" ? 300 : null);
+      const derivedBalls = oversToBallCount(inningsInfo?.leftTeam?.overs);
+      if (maxBalls && derivedBalls >= 0) {
+        ballsRemaining = Math.max(0, maxBalls - derivedBalls);
+      }
     }
   }
 
-  if (headlineEl && headlineEl.textContent !== display.headline) {
-    headlineEl.textContent = display.headline;
-  }
-  if (subEl && subEl.textContent !== display.subtitle) {
-    subEl.textContent = display.subtitle;
-  }
-
-  if (centerEl) {
-    centerEl.dataset.tone = display.tone;
-    if (isNewDelivery) {
-      centerEl.classList.remove("is-animating");
-      void centerEl.offsetWidth;
-      centerEl.classList.add("is-animating");
-    }
-  }
+  return { inningsNumber, isEffectivelyCompleted, isChaseInnings, runsNeeded, ballsRemaining, crr, rrr, target };
 }
 
-function readLocalPollVotes() {
-  try {
-    const raw = window.localStorage?.getItem(POLL_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
+function formatLiveEventHeadline(ballItem, kind, statusText) {
+  if (!ballItem) {
+    if (kind === "Upcoming") return { big: "UPCOMING", sub: statusText || "Scheduled fixture" };
+    if (kind === "Completed") return { big: "FINAL", sub: statusText || "Match completed" };
+    return { big: "LIVE", sub: statusText || "Ball-by-ball updates syncing" };
   }
+  const raw = String(ballItem.result ?? "").trim().toUpperCase();
+  let big = raw || "BALL";
+  if (raw === "0") big = "DOT";
+  else if (raw === "1") big = "1 RUN";
+  else if (raw === "2") big = "2 RUNS";
+  else if (raw === "3") big = "3 RUNS";
+  else if (raw === "4") big = "FOUR";
+  else if (raw === "6") big = "SIX";
+  else if (raw === "W" || raw.startsWith("W+")) big = "WICKET";
+  else if (raw.startsWith("WD")) big = "WIDE";
+  else if (raw.startsWith("NB")) big = "NO BALL";
+  const subParts = [];
+  if (ballItem.ball) subParts.push(`Over ${ballItem.ball}`);
+  if (ballItem.bowler) subParts.push(ballItem.bowler);
+  return { big, sub: subParts.join(" · ") };
 }
 
+// ===== LOCAL MATCH VOTE POLL =====
 function getLocalMatchVote(matchId) {
   const key = String(matchId || "").trim();
   if (!key) return null;
-  if (localPollVoteMemory.has(key)) {
-    return localPollVoteMemory.get(key) || null;
-  }
-  const stored = readLocalPollVotes();
-  const entry = stored[key];
-  if (entry && typeof entry === "object" && entry.teamKey) {
-    localPollVoteMemory.set(key, entry);
-    return entry;
-  }
-  return null;
+  if (localPollVoteMemory.has(key)) return localPollVoteMemory.get(key);
+  const all = readJsonStorage(STORAGE_KEYS.POLL, {});
+  const entry = all[key] || null;
+  if (entry) localPollVoteMemory.set(key, entry);
+  return entry;
 }
 
 function saveLocalMatchVote(matchId, teamObj) {
   const key = String(matchId || "").trim();
-  if (!key || !teamObj || !teamObj.teamKey) return null;
-  const record = {
-    teamKey: String(teamObj.teamKey),
-    shortName: String(teamObj.shortName || ""),
-    fullName: String(teamObj.fullName || ""),
-    votedAt: Date.now()
-  };
+  if (!key || !teamObj) return;
+  const record = { teamKey: teamObj.teamKey, shortName: teamObj.shortName, fullName: teamObj.fullName, votedAt: Date.now() };
   localPollVoteMemory.set(key, record);
+  const all = readJsonStorage(STORAGE_KEYS.POLL, {});
+  all[key] = record;
+  writeJsonStorage(STORAGE_KEYS.POLL, all);
+}
+
+// ===== FETCHING LIVE MATCHES & MATCH DETAILS =====
+let initialMatchRetryCount = 0;
+
+async function fetchAllMatches({ silent = false } = {}) {
+  if (!silent) {
+    isLoadingMatches = true;
+    matchesLoadError = "";
+    renderApp();
+  }
   try {
-    const all = readLocalPollVotes();
-    all[key] = record;
-    window.localStorage?.setItem(POLL_STORAGE_KEY, JSON.stringify(all));
-  } catch {
-    // In-memory fallback already updated above
-  }
-  return record;
-}
+    const json = await enqueueJsonFetch("/live-matches", { priority: "high" });
+    const list = Array.isArray(json?.data?.matches)
+      ? json.data.matches
+      : (Array.isArray(json?.matches) ? json.matches : []);
+    allMatches = list;
+    initialMatchRetryCount = 0;
+    isLoadingMatches = false;
+    matchesLoadError = "";
 
-function normalizeCandidatePlayer(item) {
-  if (!item) return null;
-  if (typeof item === "string") {
-    const name = item.trim();
-    return name ? { name, role: "", order: null, meta: null } : null;
-  }
-  if (typeof item === "object") {
-    const name = String(item.name || item.batName || item.playerName || item.fullName || "").trim();
-    if (!name) return null;
-    const rawOrder = item.batOrder ?? item.battingOrder ?? item.batting_order ?? item.order ?? item.position;
-    const orderNum = rawOrder !== undefined && rawOrder !== null && rawOrder !== "" && Number.isFinite(Number(rawOrder))
-      ? Number(rawOrder)
-      : null;
-    return {
-      name,
-      role: String(item.role || item.playingRole || item.playing_role || "").trim(),
-      order: orderNum,
-      meta: item
-    };
-  }
-  return null;
-}
-
-function extractYetToBatData({ data = {}, mini = null, inningsInfo = null, activeBatters = [], kind = "Live" } = {}) {
-  const activeTeamId = Number(mini?.batTeam?.teamId || inningsInfo?.leftTeam?.detail?.id || 0) || null;
-  const activeShort = normalizeTeamToken(inningsInfo?.leftTeam?.short || "");
-  const activeFull = normalizeTeamLookupKey(inningsInfo?.leftTeam?.fullName || "");
-  const opposingTeamId = Number(inningsInfo?.rightTeam?.detail?.id || 0) || null;
-  const opposingShort = normalizeTeamToken(inningsInfo?.rightTeam?.short || "");
-  const opposingFull = normalizeTeamLookupKey(inningsInfo?.rightTeam?.fullName || "");
-  const activeInningsId = Number(inningsInfo?.inningsNumber || mini?.inningsId || 0);
-
-  const checkTeamOwnership = meta => {
-    if (!meta || typeof meta !== "object") return null;
-    const mTeamId = Number(meta.teamId || meta.team_id || meta.batTeamId || 0) || null;
-    const mShort = normalizeTeamToken(meta.teamShortName || meta.batTeamName || meta.short_name || meta.shortName || "");
-    const mName = normalizeTeamLookupKey(meta.teamName || meta.batTeamName || meta.team || "");
-
-    if (mTeamId && opposingTeamId && mTeamId === opposingTeamId && mTeamId !== activeTeamId) return false;
-    if (mShort && opposingShort && mShort === opposingShort && mShort !== activeShort) return false;
-    if (mName && opposingFull && mName === opposingFull && mName !== activeFull) return false;
-
-    if (mTeamId && activeTeamId) return mTeamId === activeTeamId;
-    if (mShort && activeShort && mShort === activeShort) return true;
-    if (mName && (mName === activeFull || normalizeTeamToken(mName) === activeShort)) return true;
-    if (mTeamId || mShort || mName) return false;
-    return null;
-  };
-
-  // Build normalized set of players who have already batted (active or dismissed in current innings)
-  const battedSet = new Set();
-  const addBattedName = rawName => {
-    const norm = normalizePlayerName(String(rawName || "").trim());
-    if (norm) battedSet.add(norm);
-  };
-
-  (Array.isArray(activeBatters) ? activeBatters : []).forEach(b => addBattedName(b?.name));
-  addBattedName(mini?.batsmanStriker?.name || mini?.batsmanStriker?.batName);
-  addBattedName(mini?.batsmanNonStriker?.name || mini?.batsmanNonStriker?.batName);
-
-  const liveBatting = Array.isArray(data?.batting) ? data.batting : [];
-  liveBatting.forEach(entry => {
-    if (!entry || typeof entry !== "object") return;
-    if (checkTeamOwnership(entry) === false) return;
-    const entryInn = Number(entry.innings || entry.innings_id || entry.inningsId || 0);
-    if (entryInn > 0 && activeInningsId > 0 && entryInn !== activeInningsId) return;
-    addBattedName(entry.name || entry.batName || entry.playerName);
-  });
-
-  const lastWktParsed = parseLastWicketInfo(mini, data, activeInningsId, activeBatters);
-  if (lastWktParsed?.name) addBattedName(lastWktParsed.name);
-  if (mini?.lastWicket) {
-    const rawLw = String(mini.lastWicket).trim();
-    const lwName = stripDismissalFromText(rawLw.split(/\s{2,}|\s+\d+\(/)[0] || "");
-    addBattedName(lwName);
-  }
-
-  const nextHintRaw = String(
-    mini?.nextBatter?.name || mini?.nextBatter || mini?.next_batter?.name || mini?.next_batter ||
-    data?.nextBatter?.name || data?.nextBatter || data?.next_batter?.name || data?.next_batter || ""
-  ).trim();
-  const nextHintNorm = normalizePlayerName(nextHintRaw);
-
-  const activeWkts = Number(mini?.batTeam?.teamWkts ?? inningsInfo?.leftTeam?.wickets ?? 0);
-  const isAllOut = Number.isFinite(activeWkts) && activeWkts >= 10;
-
-  const finalizeList = (rawCandidates, { ordered = false, explicitSource = false } = {}) => {
-    const seen = new Set();
-    const players = [];
-    for (const raw of rawCandidates) {
-      const p = normalizeCandidatePlayer(raw);
-      if (!p) continue;
-      if (p.meta && checkTeamOwnership(p.meta) === false) continue;
-      const norm = normalizePlayerName(p.name);
-      if (!norm || battedSet.has(norm) || seen.has(norm)) continue;
-      seen.add(norm);
-      players.push(p);
+    // Default series selection if unset
+    const seriesGroups = getSeriesGroups(allMatches);
+    if (!selectedSeriesName && seriesGroups.length) {
+      selectedSeriesName = seriesGroups[0].label;
     }
 
-    if (!players.length) return null;
-
-    let hasReliableNext = ordered;
-    const allHaveOrder = players.every(p => p.order !== null && Number.isFinite(p.order));
-    if (allHaveOrder) {
-      players.sort((a, b) => a.order - b.order);
-      hasReliableNext = true;
-    } else if (nextHintNorm) {
-      const idx = players.findIndex(p => normalizePlayerName(p.name) === nextHintNorm);
-      if (idx > 0) {
-        const [picked] = players.splice(idx, 1);
-        players.unshift(picked);
-        hasReliableNext = true;
-      } else if (idx === 0) {
-        hasReliableNext = true;
-      }
-    }
-
-    return { players, hasReliableNext, explicitSource };
-  };
-
-  // Source 1: Explicit ordered yetToBat / yet_to_bat arrays
-  const activeBatInnObjs = [
-    ...(Array.isArray(mini?.batTeamScoreObj?.teamInningsArray) ? mini.batTeamScoreObj.teamInningsArray : []),
-    ...(Array.isArray(mini?.matchScoreDetails?.inningsScoreList) ? mini.matchScoreDetails.inningsScoreList : []),
-    ...(Array.isArray(data?.innings) ? data.innings : [])
-  ].filter(inn => {
-    if (!inn || typeof inn !== "object") return false;
-    const innNum = Number(inn.inningsId || inn.innings || 0);
-    if (innNum > 0 && activeInningsId > 0 && innNum !== activeInningsId) return false;
-    return checkTeamOwnership(inn) !== false;
-  });
-
-  const explicitYetToBatLists = [
-    mini?.yetToBat,
-    mini?.yet_to_bat,
-    mini?.batTeamScoreObj?.yetToBat,
-    mini?.batTeamScoreObj?.yet_to_bat,
-    ...activeBatInnObjs.map(i => i.yetToBat || i.yet_to_bat),
-    data?.yetToBat,
-    data?.yet_to_bat
-  ];
-
-  for (const list of explicitYetToBatLists) {
-    if (!Array.isArray(list) || !list.length) continue;
-    const res = finalizeList(list, { ordered: true, explicitSource: true });
-    if (res) {
-      return {
-        visible: kind === "Live" || !isAllOut,
-        players: res.players,
-        hasReliableNext: res.hasReliableNext,
-        isAllOut,
-        sourceType: "yetToBat",
-        missingReason: ""
-      };
-    }
-  }
-
-  // Source 2: Explicit batting order in active innings
-  const explicitOrderLists = [
-    mini?.battingOrder,
-    mini?.batting_order,
-    mini?.batTeamScoreObj?.battingOrder,
-    mini?.batTeamScoreObj?.batting_order,
-    ...activeBatInnObjs.map(i => i.battingOrder || i.batting_order || i.batsmenData),
-    data?.battingOrder,
-    data?.batting_order
-  ];
-
-  for (const container of explicitOrderLists) {
-    let list = null;
-    if (Array.isArray(container)) {
-      list = container;
-    } else if (container && typeof container === "object") {
-      // Check keyed map by teamId / shortName / fullName
-      for (const [k, v] of Object.entries(container)) {
-        if (!Array.isArray(v)) continue;
-        const kNorm = normalizeTeamLookupKey(k);
-        const kTok = normalizeTeamToken(k);
-        if ((activeTeamId && Number(k) === activeTeamId) || (activeShort && kTok === activeShort) || (activeFull && kNorm === activeFull)) {
-          list = v;
-          break;
-        }
-      }
-    }
-    if (Array.isArray(list) && list.length) {
-      const res = finalizeList(list, { ordered: true, explicitSource: true });
-      if (res) {
-        return {
-          visible: kind === "Live" || !isAllOut,
-          players: res.players,
-          hasReliableNext: res.hasReliableNext,
-          isAllOut,
-          sourceType: "battingOrder",
-          missingReason: ""
-        };
-      }
-    }
-  }
-
-  // Source 3: Explicit Playing XI strictly matched to the active batting team (NEVER tour squads)
-  const xiContainers = [
-    mini?.playingXI,
-    mini?.playing_xi,
-    mini?.batTeamScoreObj?.playingXI,
-    mini?.batTeamScoreObj?.playing_xi,
-    data?.playingXI,
-    data?.playing_xi,
-    data?.lineups
-  ];
-
-  for (const container of xiContainers) {
-    if (!container) continue;
-    let xiList = null;
-    if (Array.isArray(container)) {
-      const teamMatchedItems = container.filter(item => item && typeof item === "object" && checkTeamOwnership(item) === true);
-      if (teamMatchedItems.length) {
-        xiList = teamMatchedItems;
-      } else {
-        // Check array of team lineup blocks [{ teamId, teamName, players }]
-        const teamBlock = container.find(item => item && typeof item === "object" && Array.isArray(item.players || item.playing_xi) && checkTeamOwnership(item) === true);
-        if (teamBlock) xiList = teamBlock.players || teamBlock.playing_xi;
-      }
-    } else if (typeof container === "object") {
-      for (const [k, v] of Object.entries(container)) {
-        const listCandidate = Array.isArray(v) ? v : (Array.isArray(v?.players) ? v.players : null);
-        if (!listCandidate) continue;
-        const kNorm = normalizeTeamLookupKey(k);
-        const kTok = normalizeTeamToken(k);
-        const objOwned = v && typeof v === "object" && !Array.isArray(v) ? checkTeamOwnership(v) : null;
-        if (
-          objOwned === true ||
-          (activeTeamId && Number(k) === activeTeamId) ||
-          (activeShort && kTok === activeShort) ||
-          (activeFull && kNorm === activeFull)
-        ) {
-          xiList = listCandidate;
-          break;
-        }
-      }
-    }
-
-    if (Array.isArray(xiList) && xiList.length) {
-      const res = finalizeList(xiList, { ordered: false, explicitSource: false });
-      if (res) {
-        return {
-          visible: kind === "Live",
-          players: res.players,
-          hasReliableNext: res.hasReliableNext,
-          isAllOut,
-          sourceType: "playingXI",
-          missingReason: ""
-        };
-      }
-    }
-  }
-
-  if (kind !== "Live") {
-    return {
-      visible: false,
-      players: [],
-      hasReliableNext: false,
-      isAllOut,
-      sourceType: "none",
-      missingReason: ""
-    };
-  }
-
-  return {
-    visible: true,
-    players: [],
-    hasReliableNext: false,
-    isAllOut,
-    sourceType: "unavailable",
-    missingReason: isAllOut
-      ? "All batters have batted in this innings."
-      : "Remaining batting order is unavailable — the current live score and commentary feed does not provide Playing XI, batting order, or Yet to Bat player data."
-  };
-}
-
-function extractGenuinePoll(data = {}, mini = null) {
-  const candidate = data?.poll || data?.whoWillWin || mini?.poll || mini?.whoWillWin || null;
-  if (!candidate || typeof candidate !== "object") return null;
-  const options = Array.isArray(candidate.options) ? candidate.options : null;
-  if (!options || options.length < 2) return null;
-  const valid = options.filter(opt => opt && String(opt.label || opt.team || "").trim());
-  return valid.length >= 2 ? { question: String(candidate.question || "Who Will Win?").trim(), options: valid } : null;
-}
-
-function buildMatchPollTeams(match = {}, data = {}) {
-  const title = data?.title || match?.title || "";
-  const matchup = buildMatchupHeaderData(match, data, title);
-  if (!matchup.leftTeam || !matchup.rightTeam) return [];
-  return [matchup.leftTeam, matchup.rightTeam].map(team => ({
-    teamKey: normalizeTeamLookupKey(team.fullName || team.shortName) || normalizeTeamToken(team.shortName),
-    shortName: team.shortName,
-    fullName: team.fullName,
-    detail: team.detail || {}
-  }));
-}
-
-function extractCurrentBowler(mini = null, inningsInfo = null, kind = "Live") {
-  if (!mini || kind === "Upcoming") return null;
-  const miniInningsId = Number(mini.inningsId || 0);
-  const activeInningsId = Number(inningsInfo?.inningsNumber || 0);
-  if (miniInningsId > 0 && activeInningsId > 0 && miniInningsId !== activeInningsId) {
-    return null;
-  }
-  const bowler = mini.bowlerStriker;
-  const name = String(bowler?.name || "").trim();
-  if (!name) return null;
-  return {
-    name,
-    overs: bowler.overs ?? "—",
-    runs: bowler.runs ?? "—",
-    wickets: bowler.wickets ?? "—",
-    economy: bowler.economy ?? "—"
-  };
-}
-
-function updateLiveTabUI({ match = {}, data = {}, mini = null, commentaryItems = [], kind = "Live" }) {
-  const eventEl = document.getElementById("mcLiveEventPanel");
-  const stripEl = document.getElementById("mcLiveScoreStrip");
-  const statusEl = document.getElementById("mcLiveStatusBar");
-  const overEl = document.getElementById("mcLiveOverProgress");
-  const chaseEl = document.getElementById("mcLiveChasePanel");
-  const oddsEl = document.getElementById("mcLiveOddsPanel");
-  const battingEl = document.getElementById("mcLiveBattingBody");
-  const battingFooterEl = document.getElementById("mcLiveBattingFooter");
-  const bowlerEl = document.getElementById("mcLiveBowlerBody");
-
-  if (!stripEl) return;
-
-  const inningsInfo = resolveInningsDisplay(match, data, mini, kind);
-  const chase = extractChaseMetrics(mini, data, inningsInfo, kind);
-  const effectiveKind = chase.isEffectivelyCompleted ? "Completed" : kind;
-  const powerplay = extractPowerplayInfo(match, data, mini, inningsInfo, effectiveKind);
-  const statusText = String(
-    mini?.customStatus ||
-    mini?.matchScoreDetails?.customStatus ||
-    mini?.status ||
-    data.status ||
-    (effectiveKind === "Upcoming" ? formatUpcomingTiming(match) : "")
-  ).trim();
-  const activeInningsId = Number(inningsInfo.inningsNumber || mini?.inningsId || 0);
-  const latestBall = getLatestEventBall(commentaryItems, mini, activeInningsId, currentOpenMatchId);
-
-  // 1. Live Ball Event Display + Attached White Scoreboard Strip (with inline PP badge) + Status
-  updateLiveEventScreen(eventEl, latestBall, effectiveKind);
-
-  stripEl.innerHTML = `
-    ${renderScoreStripTeamSide(inningsInfo.leftTeam, "left", powerplay)}
-    <div class="tv-strip-vs" aria-hidden="true">vs</div>
-    ${renderScoreStripTeamSide(inningsInfo.rightTeam, "right", null)}
-  `;
-
-  if (statusEl) {
-    const hasStatus = Boolean(statusText);
-    statusEl.hidden = !hasStatus;
-    statusEl.textContent = statusText;
-    statusEl.classList.toggle("is-chase", chase.isChaseInnings && !chase.isEffectivelyCompleted && chase.runsNeeded !== null && chase.runsNeeded > 0);
-  }
-
-  // 2. Compact Current Over Ribbon + All Overs Expand Control
-  if (overEl) {
-    const ribbon = resolveRibbonState({
-      matchId: currentOpenMatchId,
-      inningsInfo,
-      mini,
-      commentaryItems
-    });
-    const hasAnyOvers = ribbon.allOversGroups.length > 0;
-    const expandIcon = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
-    const allOversBtn = hasAnyOvers
-      ? `<button type="button" class="mc-all-overs-btn" id="mcAllOversBtn" aria-label="View all overs"><span>All Overs</span>${expandIcon}</button>`
-      : "";
-
-    if (ribbon.currentOverGroup) {
-      const group = ribbon.currentOverGroup;
-      const latestDelivery = group.deliveries[group.deliveries.length - 1];
-      const ribbonKey = `${currentOpenMatchId || ""}:${ribbon.activeInningsId}:${group.overIdx}:${getCommentaryBallKey(latestDelivery)}`;
-
-      overEl.hidden = false;
-      overEl.innerHTML = `
-        <div class="mc-over-ribbon-row">
-          <div class="mc-over-ribbon-track" id="mcLiveOverTrack" aria-label="Current over ball by ball">
-            <div class="mc-ribbon-over-group is-current">
-              <span class="mc-ribbon-over-label is-current">${escapeHTML(group.overLabel)}</span>
-              <div class="mc-ribbon-balls">
-                ${group.deliveries.map(ball => {
-                  const res = String(ball.result || "?");
-                  return `<span class="tv-ball-chip ${getBallClass(res)}" title="Ball ${escapeHTML(String(ball.ball || ""))}">${escapeHTML(res)}</span>`;
-                }).join("")}
-              </div>
-              <span class="mc-ribbon-over-total" aria-label="Over total">${escapeHTML(String(group.totalRuns))} ${group.totalRuns === 1 ? "run" : "runs"}</span>
-            </div>
-          </div>
-          ${allOversBtn}
-        </div>`;
-
-      const trackEl = document.getElementById("mcLiveOverTrack");
-      if (trackEl && ribbonKey !== lastLiveRibbonScrollKey) {
-        lastLiveRibbonScrollKey = ribbonKey;
-        trackEl.scrollLeft = trackEl.scrollWidth;
-      }
-    } else if (effectiveKind === "Live" && ribbon.isSyncingCurrentOver) {
-      overEl.hidden = false;
-      overEl.innerHTML = `
-        <div class="mc-over-ribbon-row">
-          <div class="mc-ribbon-neutral-wrap">
-            <span class="mc-ribbon-over-label is-current">Ov ${escapeHTML(String(ribbon.currentOverNumber))}</span>
-            <span class="mc-ribbon-neutral">Deliveries updating…</span>
-          </div>
-          ${allOversBtn}
-        </div>`;
-    } else if (effectiveKind === "Live") {
-      overEl.hidden = false;
-      overEl.innerHTML = `
-        <div class="mc-over-ribbon-row">
-          <span class="mc-ribbon-neutral">Waiting for delivery progression</span>
-          ${allOversBtn}
-        </div>`;
-    } else {
-      overEl.hidden = true;
-      overEl.innerHTML = "";
-    }
-
-    const btn = document.getElementById("mcAllOversBtn");
-    if (btn) {
-      btn.addEventListener("click", () => {
-        openAllOversPage(ribbon.activeInningsId);
-      });
-    }
-  }
-
-  // 3. Run Rate and Balls Remaining — ONE horizontal white row
-  if (chaseEl) {
-    const rawCrr = chase.crr;
-    const hasCrr = rawCrr !== null && rawCrr !== undefined && rawCrr !== "" && !Number.isNaN(Number(rawCrr));
-    const formattedCrr = hasCrr
-      ? Number(rawCrr).toFixed(2)
-      : (rawCrr !== null && rawCrr !== undefined && rawCrr !== "" ? String(rawCrr) : "");
-    const hasBallsRem = chase.ballsRemaining !== null && chase.ballsRemaining !== undefined;
-
-    if (formattedCrr || hasBallsRem) {
-      chaseEl.hidden = false;
-      chaseEl.innerHTML = `
-        ${formattedCrr ? `<span class="mc-metric-pair mc-metric-left">Run Rate: <strong>${escapeHTML(formattedCrr)}</strong></span>` : "<span></span>"}
-        ${hasBallsRem ? `<span class="mc-metric-pair mc-metric-right">Balls Rem: <strong>${escapeHTML(String(chase.ballsRemaining))}</strong></span>` : ""}`;
-    } else {
-      chaseEl.hidden = true;
-      chaseEl.innerHTML = "";
-    }
-  }
-
-  // 4. Win Probability & Predictions (strictly hidden when unavailable)
-  if (oddsEl) {
-    const oddsEntries = extractReliableOdds(data, mini);
-    if (oddsEntries) {
-      oddsEl.hidden = false;
-      oddsEl.innerHTML = `
-        <div class="mc-pred-grid">
-          ${oddsEntries.map(([k, v]) => `
-            <div class="mc-pred-item">
-              <span class="mc-pred-label">${escapeHTML(String(k))}</span>
-              <strong class="mc-pred-val">${escapeHTML(String(v))}</strong>
-            </div>`).join("")}
-        </div>`;
-    } else {
-      oddsEl.hidden = true;
-      oddsEl.innerHTML = "";
-    }
-  }
-
-  // 5 & 6. Batting Table + Unified Partnership & Last Wicket Footer Row (Batter Name + Runs(Balls) ONLY)
-  const activeBatters = extractActiveBatters(mini, data, effectiveKind);
-  if (battingEl) {
-    if (activeBatters.length) {
-      const batSvg = `<svg class="striker-bat-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(42 12 12)"><rect x="10.85" y="1.6" width="2.3" height="6.4" rx="1.1" fill="currentColor" opacity="0.88"/><path d="M10.85 7.7L9.05 9.65v10.85c0 1.05 1.32 1.85 2.95 1.85s2.95-.8 2.95-1.85V9.65L13.15 7.7h-2.3z" fill="currentColor"/><path d="M12 9.4v11.1" stroke="#ffffff" stroke-width="1.05" stroke-linecap="round" opacity="0.48"/></g></svg>`;
-      battingEl.innerHTML = `
-        <div class="mc-table-scroll mc-table-flush">
-          <table class="score-table mc-live-table mc-live-batting-table">
-            <thead>
-              <tr>
-                <th>Batter</th>
-                <th>R</th>
-                <th>B</th>
-                <th>4s</th>
-                <th>6s</th>
-                <th>SR</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${activeBatters.map(b => `
-                <tr class="${b.isStriker ? "mc-striker-row" : "mc-nonstriker-row"}">
-                  <td>
-                    <span class="mc-batter-name">
-                      <span class="mc-batter-text">${escapeHTML(b.name)}</span>
-                      ${b.isStriker ? `<span class="striker-badge" aria-label="Striker" title="Striker">${batSvg}</span>` : ""}
-                    </span>
-                  </td>
-                  <td><strong>${escapeHTML(String(b.runs))}</strong></td>
-                  <td>${escapeHTML(String(b.balls))}</td>
-                  <td>${escapeHTML(String(b.fours))}</td>
-                  <td>${escapeHTML(String(b.sixes))}</td>
-                  <td>${escapeHTML(String(b.sr))}</td>
-                </tr>`).join("")}
-            </tbody>
-          </table>
-        </div>`;
-    } else {
-      battingEl.innerHTML = `<p class="mc-live-muted-msg">${effectiveKind === "Upcoming" ? "Active batters will appear once play begins." : "Active batter data is not available."}</p>`;
-    }
-  }
-
-  if (battingFooterEl) {
-    const partnership = mini?.partnerShip;
-    const hasPartnership = effectiveKind === "Live" && activeBatters.length > 0 && partnership &&
-      partnership.runs !== undefined && partnership.runs !== null &&
-      partnership.balls !== undefined && partnership.balls !== null;
-    const lastWkt = effectiveKind !== "Upcoming"
-      ? parseLastWicketInfo(mini, data, inningsInfo.inningsNumber, activeBatters)
-      : null;
-
-    if (hasPartnership || lastWkt) {
-      const pshipMarkup = hasPartnership
-        ? `<span class="mc-bf-item mc-bf-pship">P'ship: <strong>${escapeHTML(String(partnership.runs))}(${escapeHTML(String(partnership.balls))})</strong></span>`
-        : "";
-      let lwMarkup = "";
-      if (lastWkt) {
-        const hasScore = lastWkt.runs !== null && lastWkt.runs !== undefined && lastWkt.balls !== null && lastWkt.balls !== undefined;
-        const scorePart = hasScore ? ` ${escapeHTML(String(lastWkt.runs))}(${escapeHTML(String(lastWkt.balls))})` : "";
-        lwMarkup = `<span class="mc-bf-item mc-bf-lw">L' Wkt: <strong>${escapeHTML(lastWkt.name)}</strong>${scorePart}</span>`;
-      }
-
-      battingFooterEl.hidden = false;
-      battingFooterEl.innerHTML = `${pshipMarkup}${lwMarkup}`;
-    } else {
-      battingFooterEl.hidden = true;
-      battingFooterEl.innerHTML = "";
-    }
-  }
-
-  // 7. Compact Single-Row Current Bowler Table (Bowler | O | R | Wkt | Econ)
-  const bowlerCard = document.getElementById("mcLiveBowlerCard");
-  if (bowlerCard && bowlerEl) {
-    const bowler = extractCurrentBowler(mini, inningsInfo, effectiveKind);
-    if (bowler) {
-      bowlerCard.hidden = false;
-      bowlerEl.innerHTML = `
-        <div class="mc-table-scroll mc-table-flush">
-          <table class="score-table mc-live-table mc-bowling-table">
-            <thead>
-              <tr>
-                <th>Bowler</th>
-                <th>O</th>
-                <th>R</th>
-                <th>Wkt</th>
-                <th>Econ</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr class="mc-bowler-current-row">
-                <td>
-                  <span class="mc-bowler-name-wrap">
-                    <strong class="mc-bowler-name">${escapeHTML(bowler.name)}</strong>
-                    <span class="mc-bowler-dot" aria-label="Current bowler" title="Current bowler"></span>
-                  </span>
-                </td>
-                <td>${escapeHTML(String(bowler.overs))}</td>
-                <td>${escapeHTML(String(bowler.runs))}</td>
-                <td><strong>${escapeHTML(String(bowler.wickets))}</strong></td>
-                <td>${escapeHTML(String(bowler.economy))}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>`;
-    } else {
-      bowlerCard.hidden = true;
-      bowlerEl.innerHTML = "";
-    }
-  }
-
-  // 8. Yet to Bat (directly below Current Bowler, above Who Will Win?)
-  const yetToBatCard = document.getElementById("mcLiveYetToBatCard");
-  const yetToBatEl = document.getElementById("mcLiveYetToBatBody");
-  const yetToBatTeamTag = document.getElementById("mcLiveYetToBatTeam");
-  if (yetToBatCard && yetToBatEl) {
-    const ytb = extractYetToBatData({
-      match,
-      data,
-      mini,
-      inningsInfo,
-      activeBatters,
-      kind: effectiveKind
-    });
-
-    if (ytb.visible) {
-      yetToBatCard.hidden = false;
-      if (yetToBatTeamTag) {
-        const teamShort = inningsInfo?.leftTeam?.short || "";
-        yetToBatTeamTag.textContent = teamShort;
-        yetToBatTeamTag.hidden = !teamShort;
-      }
-
-      if (ytb.players.length) {
-        if (ytb.hasReliableNext) {
-          const nextBatter = ytb.players[0];
-          const remaining = ytb.players.slice(1);
-          yetToBatEl.innerHTML = `
-            <div class="mc-ytb-next">
-              <span class="mc-ytb-next-badge">Next Batter</span>
-              <strong class="mc-ytb-next-name">${escapeHTML(nextBatter.name)}${nextBatter.role ? ` <span class="mc-ytb-role">(${escapeHTML(nextBatter.role)})</span>` : ""}</strong>
-            </div>
-            ${remaining.length ? `
-              <div class="mc-ytb-lineup" aria-label="Remaining batting lineup">
-                ${remaining.map(p => `<span class="mc-ytb-player">${escapeHTML(p.name)}${p.role ? ` <span class="mc-ytb-role">(${escapeHTML(p.role)})</span>` : ""}</span>`).join('<span class="mc-ytb-sep" aria-hidden="true">, </span>')}
-              </div>` : ""}`;
-        } else {
-          yetToBatEl.innerHTML = `
-            <div class="mc-ytb-lineup" aria-label="Remaining batting lineup">
-              ${ytb.players.map(p => `<span class="mc-ytb-player">${escapeHTML(p.name)}${p.role ? ` <span class="mc-ytb-role">(${escapeHTML(p.role)})</span>` : ""}</span>`).join('<span class="mc-ytb-sep" aria-hidden="true">, </span>')}
-            </div>`;
-        }
-      } else {
-        yetToBatEl.innerHTML = `<p class="mc-ytb-unavailable">${escapeHTML(ytb.missingReason)}</p>`;
-      }
-    } else {
-      yetToBatCard.hidden = true;
-      yetToBatEl.innerHTML = "";
-    }
-  }
-
-  // 9. Who Will Win? — Two-Team Poll (directly below Yet to Bat)
-  const pollCard = document.getElementById("mcLivePollCard");
-  const pollEl = document.getElementById("mcLivePollBody");
-  const pollModeNote = document.getElementById("mcLivePollMode");
-  if (pollCard && pollEl) {
-    const serverPoll = extractGenuinePoll(data, mini);
-    if (serverPoll) {
-      pollCard.hidden = false;
-      if (pollModeNote) {
-        pollModeNote.textContent = "";
-        pollModeNote.hidden = true;
-      }
-      pollEl.innerHTML = `
-        <div class="mc-poll-list">
-          ${serverPoll.options.map(opt => `
-            <div class="mc-poll-option">
-              <span>${escapeHTML(String(opt.label || opt.team))}</span>
-              ${opt.percentage !== undefined ? `<strong>${escapeHTML(String(opt.percentage))}%</strong>` : ""}
-            </div>`).join("")}
-        </div>`;
-    } else {
-      const pollTeams = buildMatchPollTeams(match, data);
-      if (pollTeams.length === 2) {
-        const matchKey = String(currentOpenMatchId || data?.match_id || data?.id || match?.id || "");
-        const renderLocalPoll = () => {
-          const savedVote = getLocalMatchVote(matchKey);
-          pollCard.hidden = false;
-          if (pollModeNote) {
-            pollModeNote.textContent = "Local pick";
-            pollModeNote.hidden = false;
-          }
-          pollEl.innerHTML = `
-            <div class="mc-poll-grid" role="radiogroup" aria-label="Who Will Win?">
-              ${pollTeams.map(team => {
-                const isSelected = Boolean(savedVote && savedVote.teamKey === team.teamKey);
-                return `
-                  <button type="button" class="mc-poll-team-btn${isSelected ? " is-selected" : ""}" role="radio" aria-checked="${String(isSelected)}" data-poll-team-key="${escapeHTML(team.teamKey)}">
-                    ${renderTeamLogoMarkup(team.fullName, team.detail, { size: "md", decorative: true })}
-                    <span class="mc-poll-team-copy">
-                      <span class="mc-poll-team-top">
-                        <strong class="mc-poll-short">${escapeHTML(team.shortName)}</strong>
-                        ${isSelected ? '<span class="mc-poll-your-vote">Your Vote</span>' : ""}
-                      </span>
-                      <span class="mc-poll-full">${escapeHTML(team.fullName)}</span>
-                    </span>
-                  </button>`;
-              }).join("")}
-            </div>
-            <p class="mc-poll-status" aria-live="polite">
-              ${savedVote
-                ? `Your Vote: <strong>${escapeHTML(savedVote.fullName)} (${escapeHTML(savedVote.shortName)})</strong> · Saved locally on this device (community totals unavailable)`
-                : "Tap a team to record your local pick — saved only on this device (no server vote tally)."}
-            </p>`;
-
-          pollEl.querySelectorAll("[data-poll-team-key]").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const targetKey = btn.dataset.pollTeamKey;
-              const currentVote = getLocalMatchVote(matchKey);
-              if (currentVote && currentVote.teamKey === targetKey) {
-                return;
-              }
-              const chosenTeam = pollTeams.find(t => t.teamKey === targetKey);
-              if (!chosenTeam) return;
-              saveLocalMatchVote(matchKey, chosenTeam);
-              renderLocalPoll();
-            });
-          });
-        };
-        renderLocalPoll();
-      } else {
-        pollCard.hidden = true;
-        pollEl.innerHTML = "";
-      }
-    }
-  }
-}
-
-function updateInfoTabSchedule(match = {}, data = {}, mini = null) {
-  const dateEl = document.getElementById("mcInfoDate");
-  const timeEl = document.getElementById("mcInfoStartTime");
-  const tzEl = document.getElementById("mcInfoTimezone");
-  if (!dateEl || !timeEl) return;
-
-  const schedule = formatLocalSchedule(match, data, mini);
-  dateEl.textContent = schedule.localDateText;
-  timeEl.textContent = schedule.localTimeText;
-  if (tzEl) {
-    tzEl.textContent = schedule.timeZoneLabel;
-    tzEl.hidden = !schedule.timeZoneLabel;
-  }
-}
-
-function syncMcTabsScrollCue() {
-  const tabsWrap = document.querySelector(".mc-tabs");
-  if (!tabsWrap) return;
-  const overflows = tabsWrap.scrollWidth > tabsWrap.clientWidth + 2;
-  const atEnd = tabsWrap.scrollLeft + tabsWrap.clientWidth >= tabsWrap.scrollWidth - 2;
-  tabsWrap.classList.toggle("is-scrollable", overflows && !atEnd);
-}
-
-function setMatchCentreTab(tabKey) {
-  currentMatchCentreTab = tabKey;
-  const tabsWrap = document.querySelector(".mc-tabs");
-  if (!tabsWrap) return;
-
-  tabsWrap.querySelectorAll("[data-mc-tab]").forEach(btn => {
-    const isActive = btn.dataset.mcTab === tabKey;
-    btn.classList.toggle("active", isActive);
-    btn.setAttribute("aria-selected", String(isActive));
-  });
-
-  document.querySelectorAll("[data-mc-panel]").forEach(panel => {
-    panel.hidden = panel.dataset.mcPanel !== tabKey;
-  });
-
-  syncMcTabsScrollCue();
-}
-
-function renderDetailInningsSummary(data = {}, mini = null, match = {}) {
-  const innings = getSynchronizedInningsList(match, data, mini);
-  if (!innings.length) return "";
-
-  return `
-    <div class="detail-innings-list">
-      ${innings.map(inn => {
-        const scoreVal = inn.wickets !== undefined && inn.wickets !== null
-          ? `${inn.runs ?? "—"}/${inn.wickets}`
-          : `${inn.runs ?? "—"}`;
-        const oversVal = inn.overs !== undefined && inn.overs !== null ? `(${inn.overs} ov)` : "";
-        return `
-          <div class="detail-innings-chip">
-            ${renderTeamLogoMarkup(inn.fullName || inn.short, inn.detail || {}, { size: "xs", decorative: true })}
-            <span class="detail-innings-team">${escapeHTML(inn.short)}</span>
-            <strong class="detail-innings-score">${escapeHTML(scoreVal)}</strong>
-            ${oversVal ? `<span class="detail-innings-overs">${escapeHTML(oversVal)}</span>` : ""}
-          </div>`;
-      }).join("")}
-    </div>`;
-}
-
-async function openMatch(id) {
-  const key = String(id);
-  const requestToken = ++activeMatchRequestToken;
-  const liveUrl = `${API}/matches/${encodeURIComponent(id)}/live`;
-
-  stopCommentaryUpdates();
-  prioritizeForegroundRequests(liveUrl);
-
-  if (detailView.hidden) {
-    previousPage = currentPage || "home";
-  }
-  currentOpenMatchId = key;
-  currentMatchCentreTab = "live";
-  currentOpenMatchSnapshot = null;
-  lastLiveEventDeliveryId = null;
-  lastLiveRibbonScrollKey = null;
-  isAllOversOpen = false;
-  allOversSelectedInningsId = null;
-
-  const backButton = document.getElementById("backButton");
-  if (backButton) {
-    const labelMap = {
-      home: "home",
-      matches: "matches",
-      series: "series",
-      rankings: "rankings",
-      teams: "teams",
-      points: "points table",
-      channels: "channels"
-    };
-    backButton.textContent = `← Back to ${labelMap[previousPage] || "matches"}`;
-  }
-
-  const listMatchPreview = allMatches.find(item => String(item.id) === key) || {};
-  const previewMatchup = buildMatchupHeaderData(listMatchPreview, {}, listMatchPreview.title || "Match Centre");
-
-  document.body.classList.add("is-match-centre");
-  homeView.hidden = true;
-  matchesView.hidden = true;
-  if (seriesView) seriesView.hidden = true;
-  if (rankingsView) rankingsView.hidden = true;
-  if (teamsView) teamsView.hidden = true;
-  if (pointsView) pointsView.hidden = true;
-  if (channelsView) channelsView.hidden = true;
-  if (allOversView) allOversView.hidden = true;
-  if (mobileSubnav) mobileSubnav.hidden = true;
-  detailView.hidden = false;
-  detailView.classList.remove("view-enter");
-  void detailView.offsetWidth;
-  detailView.classList.add("view-enter");
-
-  matchDetails.innerHTML = `
-    <div class="mc-chrome">
-      ${renderMcTopbar(previewMatchup)}
-    </div>
-    <div class="detail-panel detail-skeleton">
-      <div class="skeleton-line skeleton-sm"></div>
-      <div class="skeleton-line skeleton-lg"></div>
-      <div class="skeleton-line skeleton-md"></div>
-    </div>`;
-
-  const skeletonBackBtn = document.getElementById("mcTopBackBtn");
-  if (skeletonBackBtn) {
-    skeletonBackBtn.addEventListener("click", closeMatchCentre);
-  }
-
-  window.scrollTo({ top: 0, behavior: "smooth" });
-
-  try {
-    const cachedDetail = matchDetailCache.get(key);
-    let data = cachedDetail && (Date.now() - cachedDetail.timestamp < DETAIL_CACHE_TTL_MS)
-      ? cachedDetail.data
-      : null;
-
-    if (!data) {
-      const result = await enqueueJsonFetch(liveUrl, { priority: "high" });
-      data = result.data;
-      if (data) {
-        matchDetailCache.set(key, { data, timestamp: Date.now() });
-      }
-    }
-
-    if (requestToken !== activeMatchRequestToken || detailView.hidden || currentOpenMatchId !== key) {
+    renderApp();
+    queueVisibleCardFetches();
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    if (!allMatches.length && initialMatchRetryCount < 1) {
+      initialMatchRetryCount += 1;
+      setTimeout(() => {
+        fetchAllMatches({ silent: true });
+      }, 1200);
       return;
     }
+    isLoadingMatches = false;
+    if (!allMatches.length) {
+      matchesLoadError = err?.message || "Unable to reach live cricket feed.";
+    }
+    renderApp();
+  }
+}
 
-    if (!data) throw new Error("Match details unavailable");
+function loadMatchCardScore(matchId) {
+  const key = String(matchId);
+  if (matchCardScoreCache.has(key) || matchCardScoreLoading.has(key)) return;
+  matchCardScoreLoading.add(key);
 
-    const listMatch = allMatches.find(item => String(item.id) === key) || {};
-    const kind = getMatchKind(listMatch?.status || data.status, listMatch?.title || data.title);
-    currentOpenMatchKind = kind;
-
-    const cachedCommEntry = matchCommentaryCache.get(key);
-    const cachedCommData = cachedCommEntry && (Date.now() - cachedCommEntry.timestamp < DETAIL_CACHE_TTL_MS)
-      ? cachedCommEntry.data
-      : null;
-
-    const mergedInit = mergeMatchCommentaryProgression(
-      key,
-      cachedCommData?.miniscore || null,
-      cachedCommData?.commentary || []
-    );
-
-    currentOpenMatchSnapshot = {
-      match: listMatch,
-      data,
-      mini: mergedInit.mini,
-      commentaryItems: mergedInit.commentaryItems,
-      kind
-    };
-
-    const parsedScore = buildInningsScoreData(listMatch || data, data);
-    if (parsedScore) {
-      if (kind === "Live") {
-        matchCardScoreCache.set(key, parsedScore);
-      } else if (kind === "Completed") {
-        completedCardCache.set(key, parsedScore);
+  enqueueJsonFetch(`/matches/${encodeURIComponent(matchId)}/live`, { priority: "low", background: true })
+    .then(json => {
+      const rawData = json?.data || json;
+      const match = allMatches.find(m => String(m.id) === key);
+      const merged = rawData ? mergeAuthoritativeLiveData(key, rawData, match) : null;
+      const parsed = merged ? buildInningsScoreData(match, merged) : null;
+      matchCardScoreCache.set(key, parsed);
+      if (merged && (Array.isArray(merged.batting) || Array.isArray(merged.bowling) || merged.innings?.length)) {
+        matchDetailCache.set(key, { fetchedAt: Date.now(), data: merged });
       }
-    }
-
-    const batting = Array.isArray(data.batting) ? data.batting : [];
-    const bowling = Array.isArray(data.bowling) ? data.bowling : [];
-    const title = data.title || listMatch?.title || "Match Details";
-    const badgeClass = kind === "Live" ? "live-label" : kind === "Completed" ? "completed-label" : "upcoming-label";
-    const badgeLabel = kind === "Completed" ? "Finished" : kind;
-    const seriesValue = String(data.series || data.series_name || listMatch.series || listMatch.series_name || "").trim();
-    const venueValue = String(data.venue || data.stadium || data.ground || listMatch.venue || listMatch.stadium || "").trim();
-    const schedule = formatLocalSchedule(listMatch, data, currentOpenMatchSnapshot.mini);
-    const shortMatchupData = buildMatchupHeaderData(listMatch, data, title);
-
-    matchDetails.innerHTML = `
-      <div class="mc-chrome">
-        ${renderMcTopbar(shortMatchupData, badgeLabel, badgeClass)}
-        <div class="mc-tabs" role="tablist" aria-label="Match centre sections">
-          <button type="button" class="mc-tab-btn" role="tab" aria-selected="false" data-mc-tab="info">Info</button>
-          <button type="button" class="mc-tab-btn active" role="tab" aria-selected="true" data-mc-tab="live">Live</button>
-          <button type="button" class="mc-tab-btn" role="tab" aria-selected="false" data-mc-tab="scorecard">Scorecard</button>
-          <button type="button" class="mc-tab-btn" role="tab" aria-selected="false" data-mc-tab="commentary">Commentary</button>
-          <button type="button" class="mc-tab-btn" role="tab" aria-selected="false" data-mc-tab="points">Points Table</button>
-        </div>
-      </div>
-
-      <!-- 1. INFO TAB -->
-      <section class="mc-panel" data-mc-panel="info" role="tabpanel" hidden>
-        <div class="detail-panel">
-          <h3>Match Info</h3>
-          <dl class="mc-info-list">
-            <div class="mc-info-row">
-              <dt>Series</dt>
-              <dd>${escapeHTML(seriesValue || "Series name not provided in current feed")}</dd>
-            </div>
-            <div class="mc-info-row">
-              <dt>Match</dt>
-              <dd>${escapeHTML(title)}</dd>
-            </div>
-            <div class="mc-info-row">
-              <dt>Date</dt>
-              <dd id="mcInfoDate">${escapeHTML(schedule.localDateText)}</dd>
-            </div>
-            <div class="mc-info-row">
-              <dt>Start Time</dt>
-              <dd>
-                <span id="mcInfoStartTime">${escapeHTML(schedule.localTimeText)}</span>
-                <span class="mc-info-tz" id="mcInfoTimezone"${schedule.timeZoneLabel ? "" : " hidden"}>${escapeHTML(schedule.timeZoneLabel)}</span>
-              </dd>
-            </div>
-            <div class="mc-info-row">
-              <dt>Venue</dt>
-              <dd>${escapeHTML(venueValue || "Venue information not provided in current feed")}</dd>
-            </div>
-            <div class="mc-info-row">
-              <dt>Status</dt>
-              <dd id="mcInfoStatus">${escapeHTML(data.status || listMatch.status || "—")}</dd>
-            </div>
-          </dl>
-        </div>
-      </section>
-
-      <!-- 2. LIVE TAB (DEFAULT) -->
-      <section class="mc-panel" data-mc-panel="live" role="tabpanel">
-        <!-- 1. Composite Live Ball Event Display + Attached White Scoreboard Strip + Inline PP Badge -->
-        <div class="mc-live-hero-composite" id="mcLiveHeroComposite">
-          <div class="mc-live-event-panel" id="mcLiveEventPanel" aria-live="polite">
-            <div class="mc-live-event-bar">
-              <span class="mc-live-event-meta">
-                <svg class="mc-muted-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
-                  <line x1="22" y1="9" x2="16" y2="15"/>
-                  <line x1="16" y1="9" x2="22" y2="15"/>
-                </svg>
-                <span class="mc-live-event-context"></span>
-              </span>
-              <span class="mc-live-event-tag" hidden></span>
-            </div>
-            <div class="mc-live-event-center" data-tone="idle">
-              <strong class="mc-live-event-headline">Waiting for Delivery</strong>
-              <span class="mc-live-event-sub">Ball-by-ball updates sync automatically</span>
-            </div>
-          </div>
-
-          <div class="tv-score-strip" id="mcLiveScoreStrip"></div>
-          <p class="tv-status-bar" id="mcLiveStatusBar" hidden></p>
-        </div>
-
-        <!-- 2. Over-by-over Delivery Ribbon -->
-        <div class="mc-over-ribbon-card" id="mcLiveOverProgress" hidden></div>
-
-        <!-- 3. Run Rate & Balls Remaining — ONE horizontal row -->
-        <div class="mc-metrics-row" id="mcLiveChasePanel" hidden></div>
-
-        <!-- 4. Win Probability & Predictions (hidden unless API provides real data) -->
-        <div class="mc-odds-card" id="mcLiveOddsPanel" hidden></div>
-
-        <!-- 5 & 6. Batting Table + Unified Partnership / Last Wicket Footer Row -->
-        <div class="detail-panel mc-batting-card" id="mcLiveBattingCard">
-          <div id="mcLiveBattingBody"></div>
-          <div class="mc-batting-footer" id="mcLiveBattingFooter" hidden></div>
-        </div>
-
-        <!-- 7. Compact Bowler Table (Bowler | O | R | Wkt | Eco) -->
-        <div class="detail-panel mc-bowler-card" id="mcLiveBowlerCard" hidden>
-          <div id="mcLiveBowlerBody"></div>
-        </div>
-
-        <!-- 8. Yet to Bat (directly below Current Bowler, above Who Will Win?) -->
-        <div class="detail-panel mc-ytb-card" id="mcLiveYetToBatCard" hidden>
-          <div class="mc-ytb-header-row">
-            <h3 class="mc-ytb-head">Yet to Bat</h3>
-            <span class="mc-ytb-team-tag" id="mcLiveYetToBatTeam" hidden></span>
-          </div>
-          <div id="mcLiveYetToBatBody"></div>
-        </div>
-
-        <!-- 9. Who Will Win? Two-Team Poll -->
-        <div class="detail-panel mc-section-card mc-poll-card" id="mcLivePollCard" hidden>
-          <div class="mc-poll-header-row">
-            <h3>Who Will Win?</h3>
-            <span class="mc-poll-mode-note" id="mcLivePollMode" hidden></span>
-          </div>
-          <div id="mcLivePollBody"></div>
-        </div>
-      </section>
-
-      <!-- 3. SCORECARD TAB -->
-      <section class="mc-panel" data-mc-panel="scorecard" role="tabpanel" hidden>
-        <div class="sc-innings-tabs" id="mcScorecardInningsTabs" role="tablist" aria-label="Select innings" hidden></div>
-        <div class="detail-scorecard-group" id="scorecardSection">
-          <div class="detail-panel">
-            <h3 id="scBattingHeading">Batting</h3>
-            <div id="battingTable">${renderTable(
-              ["Batter", "R", "B", "4s", "6s", "SR"],
-              batting.map(player => [
-                { name: player.name, dismissal: player.dismissal || "" },
-                player.runs,
-                player.balls,
-                player.fours,
-                player.sixes,
-                player.sr ?? "—"
-              ]),
-              "mc-scorecard-batting-table"
-            )}</div>
-            <div id="scExtrasRow" hidden></div>
-            <div id="scDidNotBat" hidden></div>
-          </div>
-
-          <div class="detail-panel">
-            <h3 id="scBowlingHeading">Bowling</h3>
-            <div id="bowlingTable">${renderTable(
-              ["Bowler", "O", "R", "W", "Econ"],
-              bowling.map(player => [
-                player.name, player.overs, player.runs,
-                player.wickets, player.econ
-              ]),
-              "mc-bowling-table"
-            )}</div>
-          </div>
-        </div>
-        <div class="detail-panel" id="scNotStartedPanel" hidden>
-          <p class="sc-not-started-msg">Inning has not started yet.</p>
-          <p class="sc-not-started-sub">The full scorecard will appear here once play begins.</p>
-        </div>
-      </section>
-
-      <!-- 4. COMMENTARY TAB -->
-      <section class="mc-panel" data-mc-panel="commentary" role="tabpanel" hidden>
-        <div class="commentary-panel" id="commentarySection">
-          <div class="commentary-heading">
-            <h3>Commentary</h3>
-            ${kind === "Live"
-              ? '<span class="commentary-live">● LIVE</span>'
-              : `<span class="commentary-state-label">${escapeHTML(badgeLabel.toUpperCase())}</span>`}
-          </div>
-          ${kind === "Live" ? `
-            <div id="liveBallIndicator" class="live-ball-indicator">
-              <span class="live-ball-label">LAST BALL</span>
-              <span id="liveBallResult" class="live-ball-result">—</span>
-              <span id="liveBallDescription" class="live-ball-description">Waiting for delivery</span>
-            </div>` : ""}
-          <p id="commentaryScore" class="detail-muted">${kind === "Live" ? "Loading live score..." : ""}</p>
-          <div id="recentOvers"></div>
-          <div id="commentaryContent">
-            <p class="commentary-empty">Loading commentary...</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. POINTS TABLE TAB -->
-      <section class="mc-panel" data-mc-panel="points" role="tabpanel" hidden>
-        <div class="detail-panel">
-          <h3>Points Table</h3>
-          <p class="detail-muted">Tournament points table data is not provided in the current match feed.</p>
-        </div>
-      </section>`;
-
-    const mcTopBackBtn = document.getElementById("mcTopBackBtn");
-    if (mcTopBackBtn) {
-      mcTopBackBtn.addEventListener("click", closeMatchCentre);
-    }
-
-    matchDetails.querySelectorAll("[data-mc-tab]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        setMatchCentreTab(btn.dataset.mcTab);
-      });
+      renderApp();
+    })
+    .catch(err => {
+      if (err?.name !== "AbortError") {
+        matchCardScoreCache.set(key, { unavailable: true, teamScores: [null, null], currentInningsTeamIndex: -1 });
+      }
+    })
+    .finally(() => {
+      matchCardScoreLoading.delete(key);
     });
+}
 
-    const mcTabsWrap = matchDetails.querySelector(".mc-tabs");
-    if (mcTabsWrap) {
-      mcTabsWrap.addEventListener("scroll", syncMcTabsScrollCue, { passive: true });
+function queueVisibleCardFetches() {
+  const liveMatches = allMatches.filter(m => getMatchKind(m.status, m.title) === "Live");
+  liveMatches.slice(0, 8).forEach(m => loadMatchCardScore(m.id));
+}
+
+async function fetchMatchCentreData(matchId, { forceFresh = false, commentaryOnly = false, background = false } = {}) {
+  const key = String(matchId);
+  if (background && livePollInFlight.has(key)) return;
+
+  const token = background ? activeMatchRequestToken : ++activeMatchRequestToken;
+  const liveUrl = `/matches/${encodeURIComponent(matchId)}/live`;
+  const commUrl = `/matches/${encodeURIComponent(matchId)}/commentary`;
+  prioritizeForegroundRequests(commUrl);
+
+  const cachedDetail = matchDetailCache.get(key);
+  const cachedComm = matchCommentaryCache.get(key);
+  const isFresh =
+    !forceFresh &&
+    cachedDetail &&
+    cachedComm &&
+    Date.now() - cachedComm.fetchedAt < DETAIL_CACHE_TTL_MS;
+
+  if (isFresh) {
+    if (background && currentView === "matchCentre" && String(currentOpenMatchId) === key) {
+      patchMatchCentreLiveDOM();
+    } else {
+      renderApp();
     }
-
-    setMatchCentreTab("live");
-    updateLiveTabUI(currentOpenMatchSnapshot);
-    scorecardSelectedInningsId = null;
-    scorecardRenderSignatures.clear();
-    renderScorecardTab(currentOpenMatchSnapshot);
-    startCommentaryUpdates(id, kind === "Live");
-  } catch (error) {
-    if (error?.name === "AbortError" || requestToken !== activeMatchRequestToken) return;
-    console.error("Scorecard error:", error);
-    matchDetails.innerHTML = `
-      <div class="mc-chrome">
-        ${renderMcTopbar(previewMatchup)}
-      </div>
-      <div class="message-card">
-        <p>Could not load this match right now.</p>
-        <button type="button" class="retry-button" id="retryMatchButton">Retry</button>
-      </div>`;
-    const errBackBtn = document.getElementById("mcTopBackBtn");
-    if (errBackBtn) errBackBtn.addEventListener("click", closeMatchCentre);
-    const retryBtn = document.getElementById("retryMatchButton");
-    if (retryBtn) retryBtn.addEventListener("click", () => openMatch(id));
-  }
-}
-
-function getScorecardStartedInnings(match = {}, data = {}, mini = null) {
-  const inningsList = getSynchronizedInningsList(match, data, mini);
-  return inningsList.filter(inn =>
-    inn.runs !== null && inn.runs !== undefined && oversToBallCount(inn.overs) >= 0
-  );
-}
-
-function getScorecardExtrasData(data = {}, mini = null) {
-  const candidates = [
-    mini?.matchScoreDetails?.inningsScoreList?.find(inn => inn && (inn.extras !== undefined || inn.extrasDetail)),
-    mini?.matchScoreDetails || {}
-  ];
-  for (const source of candidates) {
-    const total = Number(source?.extras);
-    if (Number.isFinite(total) && total >= 0) {
-      const detail = source?.extrasDetail || {};
-      const breakdown = [
-        { label: "NB", value: detail.noBalls ?? source?.no_balls ?? source?.noballs },
-        { label: "WD", value: detail.wides ?? source?.wides ?? source?.wide },
-        { label: "B", value: detail.byes ?? source?.byes ?? source?.bye },
-        { label: "LB", value: detail.legByes ?? source?.legByes ?? source?.legbyes ?? source?.leg_byes },
-        { label: "P", value: detail.penalty ?? source?.penalty }
-      ].filter(item => Number(item.value) > 0)
-        .map(item => `${item.label} ${Number(item.value)}`)
-        .join(", ");
-      return { total, breakdown };
-    }
-  }
-  return null;
-}
-
-function getScorecardDidNotBat(data = {}) {
-  const raw = data.did_not_bat || data.didNotBat || data.dnb;
-  if (!Array.isArray(raw)) return [];
-  return raw.map(item => {
-    if (typeof item === "string") return { name: item, dismissal: "" };
-    const name = String(item?.name || "").trim();
-    if (!name) return null;
-    const dismissal = String(item?.dismissal || "").trim();
-    return { name, dismissal };
-  }).filter(Boolean);
-}
-
-function renderScorecardBattingRows(batters = []) {
-  return batters.map(player => {
-    const name = String(player.name || "").trim();
-    if (!name) return "";
-    const dismissalRaw = String(player.dismissal || "").trim().toLowerCase();
-    const isNotOut = dismissalRaw === "batting" || dismissalRaw === "not out" || dismissalRaw === "notout";
-    const dismissalText = isNotOut ? "not out" : String(player.dismissal || "").trim();
-    return [
-      { name, dismissal: dismissalText },
-      player.runs ?? 0,
-      player.balls ?? 0,
-      player.fours ?? 0,
-      player.sixes ?? 0,
-      player.sr ?? "—"
-    ];
-  }).filter(Boolean);
-}
-
-function renderScorecardInningsSelector(innings = [], selectedId = null) {
-  if (innings.length <= 1) return "";
-  return innings.map(inn => {
-    const isSel = Number(inn.inningsId) === Number(selectedId);
-    const wicketsPart = inn.wickets !== null && inn.wickets !== undefined ? `-${inn.wickets}` : "";
-    const oversPart = inn.overs !== null && inn.overs !== undefined ? ` (${inn.overs})` : "";
-    return `
-      <button type="button" class="sc-inn-tab${isSel ? " active" : ""}" role="tab"
-        aria-selected="${String(isSel)}" data-sc-innings="${escapeHTML(String(inn.inningsId))}">
-        ${escapeHTML(inn.short)}${escapeHTML(String(inn.runs ?? 0))}${escapeHTML(wicketsPart)}${escapeHTML(oversPart)}
-      </button>`;
-  }).join("");
-}
-
-function renderScorecardTab(snapshot = currentOpenMatchSnapshot) {
-  if (!snapshot) return;
-  const { match = {}, data = {}, mini = null } = snapshot;
-
-  const started = getScorecardStartedInnings(match, data, mini);
-  const inningsList = getSynchronizedInningsList(match, data, mini);
-
-  const tabsHost = document.getElementById("mcScorecardInningsTabs");
-  const battingHost = document.getElementById("battingTable");
-  const bowlingHost = document.getElementById("bowlingTable");
-  const battingHeading = document.getElementById("scBattingHeading");
-  const extrasHost = document.getElementById("scExtrasRow");
-  const dnbHost = document.getElementById("scDidNotBat");
-  const notStartedPanel = document.getElementById("scNotStartedPanel");
-  const groupHost = document.getElementById("scorecardSection");
-
-  if (!tabsHost || !battingHost || !groupHost) return;
-
-  const notStartedSignature = started.length ? "started" : JSON.stringify(inningsList);
-  if (scorecardRenderSignatures.get("notStarted") !== notStartedSignature) {
-    scorecardRenderSignatures.set("notStarted", notStartedSignature);
-    if (!started.length) {
-      tabsHost.hidden = true;
-      groupHost.hidden = true;
-      if (notStartedPanel) notStartedPanel.hidden = false;
-      return;
-    }
-    tabsHost.hidden = false;
-    groupHost.hidden = false;
-    if (notStartedPanel) notStartedPanel.hidden = true;
-  } else if (!started.length) {
     return;
   }
 
-  if (scorecardSelectedInningsId === null ||
-      !started.some(inn => Number(inn.inningsId) === Number(scorecardSelectedInningsId))) {
-    scorecardSelectedInningsId = Number(started[started.length - 1].inningsId);
-  }
-  const selectedId = Number(scorecardSelectedInningsId);
-  const selectedInn = started.find(inn => Number(inn.inningsId) === selectedId) || started[started.length - 1];
+  livePollInFlight.add(key);
+  try {
+    const requests = commentaryOnly && cachedDetail
+      ? [Promise.resolve({ status: "skipped" }), enqueueJsonFetch(commUrl, { priority: "high" })]
+      : [enqueueJsonFetch(liveUrl, { priority: "high" }), enqueueJsonFetch(commUrl, { priority: "high" })];
 
-  // The feed exposes a single batting/bowling array covering only the latest
-  // started innings; earlier innings have no player-level data available.
-  const dataInningsId = Number(mini?.inningsId || started[started.length - 1].inningsId || 1);
-  const selectedHasPlayerData = selectedId === dataInningsId;
+    const [liveRes, commRes] = await Promise.allSettled(requests);
+    if (!background && token !== activeMatchRequestToken) return;
+    if (currentView === "matchCentre" && String(currentOpenMatchId) !== key) return;
 
-  const teams = Array.isArray(data.teams) ? data.teams : (Array.isArray(match.teams) ? match.teams : []);
-  const teamDetails = Array.isArray(data.team_details) ? data.team_details : (Array.isArray(match.team_details) ? match.team_details : []);
-  const bowlingTeamName = teams.find(name => String(name || "").trim() &&
-    String(name).toLowerCase() !== String(selectedInn.fullName || "").toLowerCase()) || "";
-  const bowlingTeamShort = getTeamShortName(bowlingTeamName, teamDetails[teams.indexOf(bowlingTeamName)] || {});
+    const matchObj = allMatches.find(m => String(m.id) === key) || null;
+    const prevMiniBalls = getMiniProgressionRank(matchCommentaryCache.get(key)?.data?.miniscore)?.effectiveBalls ?? -1;
+    const prevMiniInn = Number(matchCommentaryCache.get(key)?.data?.miniscore?.inningsId || 0);
 
-  const tabsSignature = `${selectedId}|${started.map(inn => `${inn.inningsId}:${inn.short}:${inn.runs}:${inn.wickets}:${inn.overs}`).join(",")}`;
-  if (scorecardRenderSignatures.get("tabs") !== tabsSignature) {
-    scorecardRenderSignatures.set("tabs", tabsSignature);
-    const markup = renderScorecardInningsSelector(started, selectedId);
-    tabsHost.innerHTML = markup;
-    tabsHost.hidden = !markup;
-    tabsHost.querySelectorAll("[data-sc-innings]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        scorecardSelectedInningsId = Number(btn.dataset.scInnings);
-        renderScorecardTab();
+    if (liveRes.status === "fulfilled" && liveRes.value && liveRes.value.status !== "skipped") {
+      const rawData = liveRes.value?.data || liveRes.value;
+      const mergedLive = mergeAuthoritativeLiveData(key, rawData, matchObj);
+      if (mergedLive) {
+        matchDetailCache.set(key, { fetchedAt: Date.now(), data: mergedLive });
+        const scoreObj = buildInningsScoreData(matchObj, mergedLive);
+        if (scoreObj) matchCardScoreCache.set(key, scoreObj);
+      }
+    }
+
+    let shouldTriggerLiveCatchup = false;
+    if (commRes.status === "fulfilled" && commRes.value) {
+      const cData = commRes.value?.data || commRes.value;
+      const merged = mergeMatchCommentaryProgression(
+        key,
+        cData?.miniscore || null,
+        Array.isArray(cData?.commentary) ? cData.commentary : []
+      );
+      matchCommentaryCache.set(key, {
+        fetchedAt: Date.now(),
+        data: { ...cData, miniscore: merged.mini, commentary: merged.commentaryItems }
       });
-    });
-  }
 
-  const batting = selectedHasPlayerData && Array.isArray(data.batting) ? data.batting : [];
-  const bowling = selectedHasPlayerData && Array.isArray(data.bowling) ? data.bowling : [];
-  const rows = renderScorecardBattingRows(batting);
-  const extras = selectedHasPlayerData ? getScorecardExtrasData(data, mini) : null;
-  const dnbList = selectedHasPlayerData ? getScorecardDidNotBat(data) : [];
-
-  const battingSignature = JSON.stringify([selectedId, selectedInn.short || "", rows, selectedHasPlayerData]);
-  if (scorecardRenderSignatures.get("batting") !== battingSignature) {
-    scorecardRenderSignatures.set("batting", battingSignature);
-    if (battingHeading) {
-      battingHeading.textContent = `${selectedInn.short || "Batting"} — Batting`;
+      const newRank = getMiniProgressionRank(merged.mini);
+      if (commentaryOnly && newRank && (newRank.inningsId !== prevMiniInn || newRank.effectiveBalls !== prevMiniBalls)) {
+        shouldTriggerLiveCatchup = true;
+      }
     }
-    battingHost.innerHTML = rows.length
-      ? renderTable(["Batter", "R", "B", "4s", "6s", "SR"], rows, "mc-scorecard-batting-table")
-      : '<p class="detail-muted">Player-by-player batting detail for this innings is not available in the current feed.</p>';
-  }
 
-  const extrasSignature = JSON.stringify([selectedId, extras]);
-  if (extrasHost && scorecardRenderSignatures.get("extras") !== extrasSignature) {
-    scorecardRenderSignatures.set("extras", extrasSignature);
-    if (extras) {
-      extrasHost.hidden = false;
-      extrasHost.innerHTML = `
-        <div class="sc-extras-row">
-          <span class="sc-extras-label">Extras</span>
-          <span class="sc-extras-detail">${escapeHTML(extras.breakdown || "")}</span>
-          <span class="sc-extras-total">${escapeHTML(String(extras.total))}</span>
-        </div>`;
+    if (background && currentView === "matchCentre" && String(currentOpenMatchId) === key) {
+      patchMatchCentreLiveDOM();
     } else {
-      extrasHost.hidden = true;
-      extrasHost.innerHTML = "";
+      renderApp();
     }
-  }
 
-  const dnbSignature = JSON.stringify([selectedId, dnbList]);
-  if (dnbHost && scorecardRenderSignatures.get("dnb") !== dnbSignature) {
-    scorecardRenderSignatures.set("dnb", dnbSignature);
-    if (dnbList.length) {
-      dnbHost.hidden = false;
-      dnbHost.innerHTML = `
-        <div class="sc-dnb">
-          <span class="sc-dnb-label">Did Not Bat:</span>
-          <span class="sc-dnb-names">${escapeHTML(dnbList.map(p => p.name).join(", "))}</span>
-        </div>`;
-    } else {
-      dnbHost.hidden = true;
-      dnbHost.innerHTML = "";
+    if (shouldTriggerLiveCatchup && currentView === "matchCentre" && String(currentOpenMatchId) === key) {
+      enqueueJsonFetch(liveUrl, { priority: "high" })
+        .then(json => {
+          const rawData = json?.data || json;
+          const mergedLive = mergeAuthoritativeLiveData(key, rawData, matchObj);
+          if (mergedLive) {
+            matchDetailCache.set(key, { fetchedAt: Date.now(), data: mergedLive });
+            if (currentView === "matchCentre" && String(currentOpenMatchId) === key) {
+              patchMatchCentreLiveDOM();
+            }
+          }
+        })
+        .catch(() => {});
     }
-  }
-
-  const bowlingSignature = JSON.stringify([selectedId, bowling, selectedHasPlayerData]);
-  if (bowlingHost && scorecardRenderSignatures.get("bowling") !== bowlingSignature) {
-    scorecardRenderSignatures.set("bowling", bowlingSignature);
-    const bowlingHeading = document.getElementById("scBowlingHeading");
-    if (bowlingHeading) {
-      bowlingHeading.textContent = `${bowlingTeamShort || "Bowling"} — Bowling`;
-    }
-    bowlingHost.innerHTML = bowling.length
-      ? renderTable(
-          ["Bowler", "O", "M", "R", "W", "Econ"],
-          bowling.map(player => [
-            player.name, player.overs, player.maidens ?? 0,
-            player.runs, player.wickets, player.econ
-          ]),
-          "mc-bowling-table"
-        )
-      : '<p class="detail-muted">Bowling figures for this innings are not available in the current feed.</p>';
+  } catch (err) {
+    if (err?.name !== "AbortError" && !background) renderApp();
+  } finally {
+    livePollInFlight.delete(key);
   }
 }
 
-function renderTable(headers, rows, tableClass = "") {
-  if (!rows.length) {
-    return '<p class="detail-muted">Player information is not available.</p>';
+// ===== DERIVED DATA BUILDERS (STRICTLY FROM REAL FEED) =====
+function matchesFilterQuery(match, query) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  const teams = Array.isArray(match.teams) ? match.teams : [];
+  const shorts = (Array.isArray(match.team_details) ? match.team_details : []).map(d => d?.short_name || "");
+  const hay = [
+    match.title,
+    match.status,
+    match.series,
+    match.series_name,
+    extractSeriesLabel(match),
+    ...teams,
+    ...shorts
+  ].join(" ").toLowerCase();
+  return hay.includes(q);
+}
+
+function getSeriesGroups(matches = []) {
+  const groups = new Map();
+  matches.forEach(match => {
+    const label = extractSeriesLabel(match);
+    if (!groups.has(label)) {
+      groups.set(label, { label, matches: [], liveCount: 0, completedCount: 0, upcomingCount: 0, teams: new Map() });
+    }
+    const g = groups.get(label);
+    g.matches.push(match);
+    const kind = getMatchKind(match.status, match.title);
+    if (kind === "Live") g.liveCount += 1;
+    else if (kind === "Completed") g.completedCount += 1;
+    else g.upcomingCount += 1;
+
+    const mTeams = Array.isArray(match.teams) ? match.teams : [];
+    const mDetails = Array.isArray(match.team_details) ? match.team_details : [];
+    for (let i = 0; i < 2; i++) {
+      const name = mTeams[i] || mDetails[i]?.name;
+      if (name) {
+        const id = resolveTeamIdentity(name, mDetails[i] || {});
+        if (!g.teams.has(id.key)) g.teams.set(id.key, { ...id, detail: mDetails[i] || {} });
+      }
+    }
+  });
+
+  return [...groups.values()].sort((a, b) => {
+    if (b.liveCount !== a.liveCount) return b.liveCount - a.liveCount;
+    return b.matches.length - a.matches.length;
+  });
+}
+
+function getObservedTeamsDirectory() {
+  const map = new Map();
+
+  // Add teams from live matches first
+  allMatches.forEach(match => {
+    const mTeams = Array.isArray(match.teams) ? match.teams : [];
+    const mDetails = Array.isArray(match.team_details) ? match.team_details : [];
+    const series = extractSeriesLabel(match);
+    const kind = getMatchKind(match.status, match.title);
+    const completed = kind === "Completed" ? parseCompletedTitle(match) : null;
+
+    for (let i = 0; i < 2; i++) {
+      const rawName = mTeams[i] || mDetails[i]?.name;
+      if (!rawName) continue;
+      const id = resolveTeamIdentity(rawName, mDetails[i] || {});
+      if (!map.has(id.key)) {
+        map.set(id.key, {
+          ...id,
+          detail: mDetails[i] || {},
+          series,
+          matches: [],
+          wins: 0,
+          losses: 0,
+          form: [],
+          players: new Map()
+        });
+      }
+      const rec = map.get(id.key);
+      rec.matches.push(match);
+      if (kind === "Completed" && completed?.resultText) {
+        const resLow = completed.resultText.toLowerCase();
+        const won = resLow.includes(id.displayName.toLowerCase()) ||
+          (id.shortName.length >= 2 && new RegExp(`\\b${id.shortName.toLowerCase()}\\b`).test(resLow));
+        if (resLow.includes("won")) {
+          if (won) {
+            rec.wins += 1;
+            rec.form.push("w");
+          } else {
+            rec.losses += 1;
+            rec.form.push("l");
+          }
+        }
+      }
+    }
+  });
+
+  // Enrich with players observed in cached details
+  matchDetailCache.forEach((cached, matchId) => {
+    const data = cached?.data;
+    const match = allMatches.find(m => String(m.id) === String(matchId));
+    if (!data || !match) return;
+    const teams = Array.isArray(data.teams) && data.teams.length >= 2 ? data.teams : (match.teams || []);
+    const batting = Array.isArray(data.batting) ? data.batting : [];
+    const inningsTeam = data.current_score?.team || teams[0] || "";
+    const batId = resolveTeamIdentity(inningsTeam, {});
+    const rec = map.get(batId.key);
+    if (rec) {
+      batting.forEach(p => {
+        if (p?.name) rec.players.set(normalizePlayerName(p.name), { name: p.name, role: "Batter" });
+      });
+    }
+  });
+
+  // Also include verified registry international teams for browsing
+  TEAM_IDENTITY_REGISTRY.forEach(entry => {
+    const id = resolveTeamIdentity(entry.canonicalName, { short_name: entry.shortCode });
+    if (!map.has(id.key)) {
+      map.set(id.key, {
+        ...id,
+        detail: { name: entry.canonicalName, short_name: entry.shortCode },
+        series: entry.category === "international" ? "International Cricket" : "Domestic & Franchise",
+        matches: [],
+        wins: 0,
+        losses: 0,
+        form: [],
+        players: new Map()
+      });
+    }
+  });
+
+  return [...map.values()];
+}
+
+function getObservedPlayersDirectory() {
+  const players = new Map();
+
+  const ensurePlayer = (name, teamName, teamDetail, roleHint) => {
+    const clean = String(name || "").trim();
+    if (!clean) return null;
+    const key = normalizePlayerName(clean);
+    if (!players.has(key)) {
+      const teamId = resolveTeamIdentity(teamName || "", teamDetail || {});
+      players.set(key, {
+        key,
+        name: clean,
+        initials: getInitials(clean),
+        teamName: teamId.displayName || teamName || "Live Feed",
+        teamShort: teamId.shortName || "",
+        role: roleHint || "Player",
+        runs: 0,
+        balls: 0,
+        fours: 0,
+        sixes: 0,
+        wickets: 0,
+        oversCount: 0,
+        runsConceded: 0,
+        highestScore: 0,
+        matchIds: new Set(),
+        recentScores: []
+      });
+    }
+    return players.get(key);
+  };
+
+  matchDetailCache.forEach((cached, matchId) => {
+    const data = cached?.data;
+    if (!data) return;
+    const match = allMatches.find(m => String(m.id) === String(matchId)) || {};
+    const batTeamName = data.current_score?.team || data.teams?.[0] || match.teams?.[0] || "Team";
+    const bowlTeamName = data.teams?.find(t => normalizeTeamToken(t) !== normalizeTeamToken(batTeamName)) || match.teams?.[1] || "Opponent";
+
+    (Array.isArray(data.batting) ? data.batting : []).forEach(b => {
+      const rec = ensurePlayer(b.name, batTeamName, {}, "Batter");
+      if (!rec) return;
+      rec.matchIds.add(matchId);
+      const r = Number(b.runs || 0);
+      rec.runs += r;
+      rec.balls += Number(b.balls || 0);
+      rec.fours += Number(b.fours || 0);
+      rec.sixes += Number(b.sixes || 0);
+      if (r > rec.highestScore) rec.highestScore = r;
+      rec.recentScores.push(String(b.runs ?? 0));
+    });
+
+    (Array.isArray(data.bowling) ? data.bowling : []).forEach(bw => {
+      const rec = ensurePlayer(bw.name, bowlTeamName, {}, "Bowler");
+      if (!rec) return;
+      rec.matchIds.add(matchId);
+      if (rec.role === "Batter") rec.role = "All-rounder";
+      rec.wickets += Number(bw.wickets || 0);
+      rec.runsConceded += Number(bw.runs || 0);
+    });
+  });
+
+  matchCommentaryCache.forEach((cached, matchId) => {
+    const mini = cached?.data?.miniscore;
+    if (!mini) return;
+    const batTeamName = mini.batTeamScoreObj?.teamName || mini.batTeam?.teamShortName || "Batting Team";
+    [mini.batsmanStriker, mini.batsmanNonStriker].forEach(bat => {
+      if (bat?.name) {
+        const rec = ensurePlayer(bat.name, batTeamName, {}, "Batter");
+        if (rec) {
+          rec.matchIds.add(matchId);
+          if (rec.runs === 0 && bat.runs) {
+            rec.runs = Number(bat.runs || 0);
+            rec.balls = Number(bat.balls || 0);
+            rec.fours = Number(bat.fours || 0);
+            rec.sixes = Number(bat.sixes || 0);
+            rec.highestScore = Math.max(rec.highestScore, rec.runs);
+          }
+        }
+      }
+    });
+    [mini.bowlerStriker, mini.bowlerNonStriker].forEach(bw => {
+      if (bw?.name) {
+        const rec = ensurePlayer(bw.name, "Bowling Team", {}, "Bowler");
+        if (rec) {
+          rec.matchIds.add(matchId);
+          if (rec.wickets === 0 && bw.wickets) {
+            rec.wickets = Number(bw.wickets || 0);
+          }
+        }
+      }
+    });
+  });
+
+  return [...players.values()].sort((a, b) => (b.runs + b.wickets * 20) - (a.runs + a.wickets * 20));
+}
+
+function getDerivedSeriesStandings(seriesMatches = []) {
+  const table = new Map();
+  seriesMatches.forEach(match => {
+    const kind = getMatchKind(match.status, match.title);
+    const teams = Array.isArray(match.teams) ? match.teams : [];
+    const details = Array.isArray(match.team_details) ? match.team_details : [];
+    const parsed = kind === "Completed" ? parseCompletedTitle(match) : null;
+
+    for (let i = 0; i < 2; i++) {
+      const name = teams[i] || details[i]?.name;
+      if (!name) continue;
+      const id = resolveTeamIdentity(name, details[i] || {});
+      if (!table.has(id.key)) {
+        table.set(id.key, { ...id, detail: details[i] || {}, played: 0, won: 0, lost: 0, pts: 0 });
+      }
+      if (kind === "Completed" && parsed?.resultText) {
+        const row = table.get(id.key);
+        const resLow = parsed.resultText.toLowerCase();
+        if (resLow.includes("won")) {
+          row.played += 1;
+          const isWinner = resLow.includes(id.displayName.toLowerCase()) ||
+            (id.shortName.length >= 2 && new RegExp(`\\b${id.shortName.toLowerCase()}\\b`).test(resLow));
+          if (isWinner) {
+            row.won += 1;
+            row.pts += 2;
+          } else {
+            row.lost += 1;
+          }
+        }
+      }
+    }
+  });
+
+  return [...table.values()].sort((a, b) => b.pts - a.pts || b.won - a.won || a.lost - b.lost);
+}
+
+function isMatchFollowed(match, favs) {
+  const series = extractSeriesLabel(match);
+  if (favs.series.includes(series)) return true;
+  const mTeams = Array.isArray(match.teams) ? match.teams : [];
+  const mDetails = Array.isArray(match.team_details) ? match.team_details : [];
+  for (let i = 0; i < 2; i++) {
+    const name = mTeams[i] || mDetails[i]?.name;
+    if (!name) continue;
+    const id = resolveTeamIdentity(name, mDetails[i] || {});
+    if (favs.teams.includes(id.key)) return true;
+  }
+  return false;
+}
+
+// ===== SHARED UI COMPONENT RENDERERS (EXACT CREASEPULSE HTML/CSS) =====
+function renderTopBar({ isBrand = false, title = "", showSearch = true, showNotif = true, showProfile = true, backAction = false } = {}) {
+  const profile = getProfileState();
+  const alertsRead = readJsonStorage(STORAGE_KEYS.ALERTS_READ, { readAt: 0 });
+  const hasUnread = !alertsRead.readAt && allMatches.some(m => getMatchKind(m.status, m.title) === "Live");
+
+  if (backAction) {
+    return `
+      <div class="tb">
+        <button class="ib" data-action="back" aria-label="Back">${ICONS.back}</button>
+        <b>${escapeHTML(title)}</b>
+        ${showSearch ? `<button class="ib ${topSearchOpen ? "is-active" : ""}" data-action="toggle-top-search" aria-label="Search">${ICONS.search}</button>` : ""}
+      </div>`;
   }
 
   return `
-    <div style="overflow-x:auto">
-      <table class="score-table${tableClass ? ` ${tableClass}` : ""}">
-        <thead><tr>${headers.map(item =>
-          `<th>${escapeHTML(item)}</th>`).join("")}</tr></thead>
-        <tbody>${rows.map(row =>
-          `<tr>${row.map((item, idx) => {
-            if (idx === 0 && item && typeof item === "object") {
-              const playerName = String(item.name || "—");
-              const dismissal = String(item.dismissal || "").trim();
-              return `<td title="${escapeHTML(playerName)}"><span class="score-player-name">${escapeHTML(playerName)}</span>${dismissal ? `<span class="score-player-dismissal">${escapeHTML(dismissal)}</span>` : ""}</td>`;
-            }
-            return `<td${idx === 0 && item ? ` title="${escapeHTML(String(item))}"` : ""}>${escapeHTML(item ?? "—")}</td>`;
-          }).join("")}</tr>`
-        ).join("")}</tbody>
-      </table>
-    </div>`;
-}
-
-document.querySelectorAll(".match-tabs [data-filter]").forEach(button => {
-  button.addEventListener("click", () => {
-    activeFilter = button.dataset.filter;
-    updateMatchTabsUI(activeFilter);
-    renderMatches();
-  });
-});
-
-refreshButton.addEventListener("click", loadMatches);
-
-function openAllOversPage(preferredInningsId = null) {
-  if (!currentOpenMatchId || !currentOpenMatchSnapshot || !allOversView) return;
-  const { match, data, mini, kind } = currentOpenMatchSnapshot;
-  const inningsInfo = resolveInningsDisplay(match, data, mini, kind);
-  const defaultInningsId = Number(preferredInningsId || inningsInfo.inningsNumber || mini?.inningsId || 1);
-
-  isAllOversOpen = true;
-  allOversSelectedInningsId = defaultInningsId;
-
-  detailView.hidden = true;
-  allOversView.hidden = false;
-  allOversView.classList.remove("view-enter");
-  void allOversView.offsetWidth;
-  allOversView.classList.add("view-enter");
-
-  renderAllOversPage();
-  window.scrollTo({ top: 0, behavior: "auto" });
-}
-
-function closeAllOversPage() {
-  isAllOversOpen = false;
-  if (allOversView) {
-    allOversView.hidden = true;
-  }
-  if (currentOpenMatchId) {
-    detailView.hidden = false;
-    document.body.classList.add("is-match-centre");
-    if (currentOpenMatchSnapshot) {
-      updateLiveTabUI(currentOpenMatchSnapshot);
-    }
-    window.scrollTo({ top: 0, behavior: "auto" });
-  }
-}
-
-function renderAllOversPage() {
-  if (!allOversView || !currentOpenMatchId || !currentOpenMatchSnapshot) return;
-  const { match = {}, data = {}, mini = null, commentaryItems = [], kind = "Live" } = currentOpenMatchSnapshot;
-  const inningsList = getSynchronizedInningsList(match, data, mini);
-  const inningsInfo = resolveInningsDisplay(match, data, mini, kind);
-  const activeInningsId = Number(inningsInfo.inningsNumber || mini?.inningsId || 1);
-
-  // Discover innings with deliveries in progression cache or commentary payload
-  const storedInnings = matchLiveProgressionCache.get(String(currentOpenMatchId))?.ballsByInnings;
-  const inningsWithBalls = new Set();
-  if (storedInnings) {
-    storedInnings.forEach((map, id) => {
-      if (map && map.size) inningsWithBalls.add(Number(id));
-    });
-  }
-  (Array.isArray(commentaryItems) ? commentaryItems : []).forEach(item => {
-    if (item && item.type === "ball") {
-      inningsWithBalls.add(Number(item.innings_id || activeInningsId || 1));
-    }
-  });
-
-  if (!allOversSelectedInningsId || (inningsWithBalls.size && !inningsWithBalls.has(allOversSelectedInningsId))) {
-    allOversSelectedInningsId = inningsWithBalls.has(activeInningsId)
-      ? activeInningsId
-      : ([...inningsWithBalls].sort((a, b) => b - a)[0] || activeInningsId || 1);
-  }
-
-  const selectedInnId = Number(allOversSelectedInningsId || activeInningsId || 1);
-  const selectedInnMeta = inningsList.find(inn => Number(inn.inningsId) === selectedInnId) || null;
-  const selectedInnBalls = getActiveInningsBalls(commentaryItems, mini, selectedInnId, currentOpenMatchId);
-  const isSelectedActiveInnings = selectedInnId === activeInningsId;
-  const scoreOvBalls = selectedInnMeta
-    ? oversToBallCount(selectedInnMeta.overs)
-    : (isSelectedActiveInnings ? oversToBallCount(mini?.overs) : -1);
-  const grouped = groupBallsIntoOvers(selectedInnBalls, scoreOvBalls);
-  const oversDescending = [...grouped.allOversGroups].reverse();
-
-  const title = data.title || match?.title || "Match Centre";
-  const matchupData = buildMatchupHeaderData(match, data, title);
-  const inningsLabel = selectedInnMeta
-    ? `${selectedInnMeta.short} · ${formatOrdinalInnings(selectedInnId)} Innings`
-    : `${formatOrdinalInnings(selectedInnId)} Innings`;
-
-  const availableInningsIds = [...inningsWithBalls].sort((a, b) => a - b);
-  const earliestOverNum = grouped.allOversGroups.length ? grouped.allOversGroups[0].displayOverNumber : 0;
-  const earliestIsPartial = grouped.allOversGroups.length ? grouped.allOversGroups[0].legalBallCount < 6 && !grouped.allOversGroups[0].isCurrent : false;
-  const hasMissingOlderOvers = earliestOverNum > 1 || earliestIsPartial;
-
-  allOversView.innerHTML = `
-    <div class="mc-chrome ao-chrome">
-      <div class="mc-topbar">
-        <button type="button" class="mc-top-back-btn" id="allOversBackBtn" aria-label="Back to Live Match Centre">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M19 12H5"/>
-            <path d="m12 19-7-7 7-7"/>
-          </svg>
-        </button>
-        <div class="mc-top-title-wrap">
-          <span class="mc-top-matchup">Over-by-Over</span>
-        </div>
-        <span class="mc-top-status ao-matchup-pill">${escapeHTML(matchupData.label)}</span>
-      </div>
-      <div class="ao-subheader">
-        <span class="ao-innings-label">${escapeHTML(inningsLabel)}</span>
-        ${selectedInnMeta && selectedInnMeta.runs !== null && selectedInnMeta.runs !== undefined
-          ? `<span class="ao-innings-score">${escapeHTML(String(selectedInnMeta.runs))}${selectedInnMeta.wickets !== null && selectedInnMeta.wickets !== undefined ? `/${escapeHTML(String(selectedInnMeta.wickets))}` : ""} (${escapeHTML(String(selectedInnMeta.overs ?? "—"))} ov)</span>`
-          : ""}
-      </div>
-      ${availableInningsIds.length > 1 ? `
-        <div class="ao-innings-tabs" role="tablist" aria-label="Select innings">
-          ${availableInningsIds.map(innId => {
-            const innObj = inningsList.find(item => Number(item.inningsId) === innId);
-            const label = innObj ? `${innObj.short} (${formatOrdinalInnings(innId)})` : `${formatOrdinalInnings(innId)} Innings`;
-            const isSel = innId === selectedInnId;
-            return `<button type="button" class="ao-inn-tab${isSel ? " active" : ""}" role="tab" aria-selected="${String(isSel)}" data-ao-innings="${escapeHTML(String(innId))}">${escapeHTML(label)}</button>`;
-          }).join("")}
-        </div>` : ""}
+    <div class="top ${title === "Matches" ? "matches-top" : ""}">
+      ${isBrand
+        ? `<span class="logo" data-nav="home">Crease<b>Pulse</b></span>`
+        : `<span class="ttl">${escapeHTML(title)}</span>`}
+      <span style="display:flex;align-items:center">
+        ${showSearch ? `<button class="ib ${topSearchOpen ? "is-active" : ""}" data-action="toggle-top-search" aria-label="Search">${ICONS.search}</button>` : ""}
+        ${showNotif ? `<button class="ib" data-action="open-notifications" aria-label="Notifications">${ICONS.bell}${hasUnread ? '<i class="dot"></i>' : ""}</button>` : ""}
+        ${showProfile ? `<button class="ib" data-action="open-profile" aria-label="Profile"><span class="av">${escapeHTML(profile.initials)}</span></button>` : ""}
+      </span>
     </div>
+    ${topSearchOpen ? `
+      <div class="cp-top-search">
+        <div class="srch">
+          ${ICONS.search}
+          <input id="cpTopSearchInput" type="search" value="${escapeHTML(topSearchQuery)}" placeholder="Search teams, series or matches" autocomplete="off">
+          ${topSearchQuery ? `<button class="h-link" data-action="clear-top-search" type="button">Clear</button>` : ""}
+        </div>
+      </div>` : ""}`;
+}
 
-    <div class="ao-list">
-      ${oversDescending.length ? oversDescending.map(group => {
-        const isCurrent = isSelectedActiveInnings && group.isCurrent && kind !== "Completed";
-        const statusTag = isCurrent
-          ? '<span class="ao-over-badge is-current">Current Over</span>'
-          : (group.isPartialOlder
-            ? '<span class="ao-over-badge is-partial">Partial Feed</span>'
-            : '<span class="ao-over-badge">Completed</span>');
-        const totalLabel = group.isPartialOlder
-          ? `${group.totalRuns} ${group.totalRuns === 1 ? "run" : "runs"} (${group.legalBallCount}/6 balls)`
-          : `${group.totalRuns} ${group.totalRuns === 1 ? "run" : "runs"}`;
+function renderBottomNav(activeRoot) {
+  const items = [
+    { id: "home", label: "Home", icon: ICONS.navHome },
+    { id: "matches", label: "Matches", icon: ICONS.navMatches },
+    { id: "series", label: "Series", icon: ICONS.navSeries },
+    { id: "news", label: "News", icon: ICONS.navNews },
+    { id: "more", label: "More", icon: ICONS.navMore }
+  ];
+  return `
+    <nav class="nav" aria-label="Main navigation">
+      ${items.map(it => `
+        <button type="button" class="${activeRoot === it.id ? "on" : ""}" data-nav="${it.id}">
+          ${it.icon}
+          <span>${it.label}</span>
+        </button>`).join("")}
+    </nav>`;
+}
 
-        return `
-          <div class="detail-panel ao-over-card${isCurrent ? " is-current" : ""}">
-            <div class="ao-over-head">
-              <div class="ao-over-title-group">
-                <strong class="ao-over-title">Over ${escapeHTML(String(group.displayOverNumber))}</strong>
-                ${statusTag}
-              </div>
-              <span class="ao-over-total">${escapeHTML(totalLabel)}</span>
-            </div>
-            <div class="ao-over-balls">
-              ${group.deliveries.map(ball => {
-                const res = String(ball.result || "?");
-                return `<span class="tv-ball-chip ${getBallClass(res)}" title="Ball ${escapeHTML(String(ball.ball || ""))}">${escapeHTML(res)}</span>`;
-              }).join("")}
-            </div>
-          </div>`;
-      }).join("") : `
-        <div class="detail-panel ao-empty-card">
-          <p>Over-by-over deliveries for this innings are not available yet.</p>
-        </div>`}
+function getCardTeamsAndScores(match) {
+  const key = String(match.id);
+  const kind = getMatchKind(match.status, match.title);
+  const teams = Array.isArray(match.teams) ? match.teams : [];
+  const details = Array.isArray(match.team_details) ? match.team_details : [];
+  const t0Name = teams[0] || details[0]?.name || "Team 1";
+  const t1Name = teams[1] || details[1]?.name || "Team 2";
+  const id0 = resolveTeamIdentity(t0Name, details[0] || {});
+  const id1 = resolveTeamIdentity(t1Name, details[1] || {});
 
-      ${hasMissingOlderOvers ? `
-        <div class="ao-notice">
-          ${earliestOverNum > 1
-            ? `Older ball-by-ball deliveries (Overs 1–${escapeHTML(String(earliestOverNum - 1))}) are unavailable in the live commentary feed.`
-            : "Earlier deliveries in this over are unavailable in the live commentary feed."}
-        </div>` : ""}
-    </div>`;
+  let score0 = null;
+  let score1 = null;
+  let statusText = "";
+  let statusColor = "#5B6B82";
+  let rightNote = "";
 
-  const backBtn = document.getElementById("allOversBackBtn");
-  if (backBtn) {
-    backBtn.addEventListener("click", closeAllOversPage);
+  if (kind === "Live") {
+    const liveData = matchCardScoreCache.get(key);
+    score0 = liveData?.teamScores?.[0] || null;
+    score1 = liveData?.teamScores?.[1] || null;
+    statusText = liveData?.statusText || match.status || "Match in progress";
+    statusColor = "#D93442";
+    if (liveData?.runRate) rightNote = `CRR ${liveData.runRate}`;
+  } else if (kind === "Completed") {
+    const parsed = parseCompletedTitle(match);
+    const s0Tok = normalizeTeamToken(details[0]?.short_name || id0.shortName);
+    const s1Tok = normalizeTeamToken(details[1]?.short_name || id1.shortName);
+    score0 = (parsed.scoreByShort && s0Tok ? parsed.scoreByShort[s0Tok] : null);
+    score1 = (parsed.scoreByShort && s1Tok ? parsed.scoreByShort[s1Tok] : null);
+    statusText = parsed.resultText || "Match completed";
+    statusColor = "#159B72";
+    rightNote = match.date || "Final";
+  } else {
+    const timing = formatUpcomingTiming(match);
+    statusText = match.status || "Upcoming";
+    statusColor = "#5B6B82";
+    rightNote = timing.date && timing.date !== "Upcoming" ? timing.date : "";
   }
 
-  allOversView.querySelectorAll("[data-ao-innings]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      allOversSelectedInningsId = Number(btn.dataset.aoInnings);
-      renderAllOversPage();
-    });
-  });
+  return { kind, id0, id1, details, score0, score1, statusText, statusColor, rightNote };
 }
 
-function closeMatchCentre() {
-  stopCommentaryUpdates();
-  isAllOversOpen = false;
-  allOversSelectedInningsId = null;
-  scorecardSelectedInningsId = null;
-  scorecardRenderSignatures.clear();
-  if (allOversView) allOversView.hidden = true;
-  currentOpenMatchId = null;
-  currentOpenMatchSnapshot = null;
-  activeMatchRequestToken += 1;
-  document.body.classList.remove("is-match-centre");
-  navigateToPage(previousPage || "matches", { preserveFilter: true });
-}
+function renderStandardMatchCard(match, { showTopMeta = true, showRightStatus = true } = {}) {
+  const { kind, id0, id1, details, score0, score1, statusText, statusColor, rightNote } = getCardTeamsAndScores(match);
+  const meta = parseMatchHeaderMeta(match);
+  const timing = formatUpcomingTiming(match);
 
-document.getElementById("backButton").addEventListener("click", closeMatchCentre);
+  if (kind === "Upcoming") {
+    const hasRealDate = Boolean(timing.date && timing.date !== "Upcoming");
+    const timingMarkup = timing.parts.length
+      ? timing.parts.map(p => `<span class="fixture-time-item"><span class="fixture-time-val">${escapeHTML(p.value)}</span>${timing.dateShiftLabel && !timing.hasExplicitDate ? `<span class="fixture-time-zone">${escapeHTML(timing.dateShiftLabel)}</span>` : ""}</span>`).join("")
+      : `<span class="fixture-time-item"><span class="fixture-time-val">${escapeHTML(timing.time || "TBA")}</span></span>`;
 
-document.getElementById("homeLink").addEventListener("click", event => {
-  event.preventDefault();
-  navigateToPage("home");
-});
+    return `
+      <div class="card is-clickable" data-open-match="${Number(match.id)}">
+        ${showTopMeta ? `
+          <div class="mt">
+            <span class="o">${escapeHTML(meta)}</span>
+            ${hasRealDate ? `<span class="mt-date o">${escapeHTML(timing.date)}</span>` : ""}
+          </div>` : ""}
+        <div class="row row-upcoming">
+          ${renderTeamBadgeMarkup(id0.displayName, details[0] || {}, { size: "sm" })}
+          <span class="t">${escapeHTML(id0.displayName)}</span>
+        </div>
+        <div class="row row-upcoming">
+          ${renderTeamBadgeMarkup(id1.displayName, details[1] || {}, { size: "sm", blue: true })}
+          <span class="t">${escapeHTML(id1.displayName)}</span>
+        </div>
+        <div class="fixture-times" aria-label="Match start time">${timingMarkup}</div>
+        <div class="st" style="color:${statusColor}">
+          <span class="st-main">${escapeHTML(statusText)}</span>
+          ${showRightStatus && !showTopMeta && rightNote ? `<span class="o">${escapeHTML(rightNote)}</span>` : ""}
+        </div>
+      </div>`;
+  }
 
-loadMatches();
-
-// Ball-by-ball commentary
-let commentaryTimer = null;
-let scoreRefreshTimer = null;
-let previousDeliveryId = null;
-let currentCommentaryMatchId = null;
-
-function getBallClass(result) {
-  const raw = String(result ?? "").trim().toUpperCase();
-  if (raw === "W" || raw.startsWith("W+") || raw.startsWith("W ")) return "wicket";
-  if (raw === "4") return "boundary boundary-four";
-  if (raw === "6") return "boundary boundary-six";
-  if (raw.startsWith("WD")) return "extra extra-wd";
-  if (raw.startsWith("NB")) return "extra extra-nb";
-  if (raw === "B" || raw.startsWith("B+")) return "extra extra-b";
-  if (raw === "LB" || raw.startsWith("LB+") || /^L\d+$/.test(raw)) return "extra extra-lb";
-  if (raw === "0") return "dot";
-  if (/^\d+$/.test(raw)) return "run";
-  return "";
-}
-
-function updateLiveBallIndicator(item, animate = false) {
-  const indicator = document.getElementById("liveBallIndicator");
-  const resultBox = document.getElementById("liveBallResult");
-  const descriptionBox = document.getElementById("liveBallDescription");
-
-  if (!indicator || !resultBox || !descriptionBox || !item) return;
-
-  const result = String(item.result || "?");
-  const descriptions = {
-    "0": "DOT BALL",
-    "1": "1 RUN",
-    "2": "2 RUNS",
-    "3": "3 RUNS",
-    "4": "FOUR!",
-    "6": "SIX!",
-    "W": "WICKET!",
-    "WD": "WIDE BALL",
-    "NB": "NO BALL",
-    "B": "BYE",
-    "LB": "LEG BYE"
+  const renderScoreCol = scoreObj => {
+    if (scoreObj) {
+      return `<span class="n">${escapeHTML(scoreObj.score)}${scoreObj.overs ? ` <span class="o">(${escapeHTML(scoreObj.overs)})</span>` : ""}</span>`;
+    }
+    return `<span class="o">${kind === "Live" ? "Yet to bat" : ""}</span>`;
   };
 
-  resultBox.textContent = result;
-  resultBox.className = `live-ball-result ${getBallClass(result)}`;
-  descriptionBox.textContent = descriptions[result] || "DELIVERY";
-
-  indicator.classList.remove("live-ball-arrival");
-
-  if (animate) {
-    void indicator.offsetWidth;
-    indicator.classList.add("live-ball-arrival");
-  }
+  return `
+    <div class="card is-clickable" data-open-match="${Number(match.id)}">
+      ${showTopMeta ? `
+        <div class="mt">
+          <span class="o">${escapeHTML(meta)}</span>
+          ${kind === "Live" ? '<span class="live">LIVE</span>' : `<span class="mt-date o">${escapeHTML(kind === "Completed" ? "Final" : "Upcoming")}</span>`}
+        </div>` : ""}
+      <div class="row">
+        ${renderTeamBadgeMarkup(id0.displayName, details[0] || {}, { size: "sm" })}
+        <span class="t">${escapeHTML(id0.displayName)}</span>
+        ${renderScoreCol(score0)}
+      </div>
+      <div class="row">
+        ${renderTeamBadgeMarkup(id1.displayName, details[1] || {}, { size: "sm", blue: true })}
+        <span class="t">${escapeHTML(id1.displayName)}</span>
+        ${renderScoreCol(score1)}
+      </div>
+      <div class="st" style="color:${statusColor}">
+        <span class="st-main">${escapeHTML(statusText)}</span>
+        ${showRightStatus && rightNote ? `<span class="o">${escapeHTML(rightNote)}</span>` : ""}
+      </div>
+    </div>`;
 }
 
-function renderCommentary(items, mini) {
-  const box = document.getElementById("commentaryContent");
-  const scoreBox = document.getElementById("commentaryScore");
-  if (!box) return;
+function renderLiveCarouselCard(match) {
+  const { id0, id1, details, score0, score1, statusText } = getCardTeamsAndScores(match);
+  const meta = parseMatchHeaderMeta(match);
+  const liveData = matchCardScoreCache.get(String(match.id));
+  const subInfo = [
+    liveData?.runRate ? `CRR ${liveData.runRate}` : "",
+    extractSeriesLabel(match)
+  ].filter(Boolean).join(" · ");
 
-  if (scoreBox) {
-    if (mini && mini.batTeam) {
-      const team = mini.batTeam || {};
-      scoreBox.textContent =
-        `${team.teamScore ?? "—"}/${team.teamWkts ?? "—"} · ${mini.overs ?? "—"} overs`;
-    } else {
-      scoreBox.textContent = "";
-    }
+  return `
+    <div class="lc" data-open-match="${Number(match.id)}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <span class="o" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHTML(meta)}</span>
+        <span class="live">LIVE</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        ${renderTeamBadgeMarkup(id0.displayName, details[0] || {}, { size: "sm" })}
+        <span class="t">${escapeHTML(id0.displayName)}</span>
+        ${score0 ? `<span class="n">${escapeHTML(score0.score)}${score0.overs ? ` <span class="o">(${escapeHTML(score0.overs)})</span>` : ""}</span>` : '<span class="o">Yet to bat</span>'}
+      </div>
+      <div class="row">
+        ${renderTeamBadgeMarkup(id1.displayName, details[1] || {}, { size: "sm", blue: true })}
+        <span class="t">${escapeHTML(id1.displayName)}</span>
+        ${score1 ? `<span class="n">${escapeHTML(score1.score)}${score1.overs ? ` <span class="o">(${escapeHTML(score1.overs)})</span>` : ""}</span>` : '<span class="o">Yet to bat</span>'}
+      </div>
+      <div class="lc-foot">${escapeHTML(statusText)}</div>
+      ${subInfo ? `<div class="o" style="margin-top:4px">${escapeHTML(subInfo)}</div>` : ""}
+    </div>`;
+}
+
+function buildMatchDigestStories(matches = []) {
+  const pool = [...matches].sort((a, b) => {
+    const order = { Live: 0, Completed: 1, Upcoming: 2 };
+    return (order[getMatchKind(a.status, a.title)] ?? 3) - (order[getMatchKind(b.status, b.title)] ?? 3);
+  });
+
+  return pool.slice(0, 8).map(match => {
+    const kind = getMatchKind(match.status, match.title);
+    const teams = Array.isArray(match.teams) ? match.teams : [];
+    const t0 = teams[0] || "Team 1";
+    const t1 = teams[1] || "Team 2";
+    const parsed = kind === "Completed" ? parseCompletedTitle(match) : null;
+    const headline = kind === "Completed"
+      ? `${t0} vs ${t1}: ${parsed?.resultText || "Match completed"}`
+      : kind === "Live"
+        ? `${t0} vs ${t1} live — ${match.status || "In progress"}`
+        : `${t0} vs ${t1} preview — ${extractSeriesLabel(match)}`;
+    const tag = kind === "Live" ? "Live update" : kind === "Completed" ? "Match result" : "Fixture preview";
+    const badge = getTeamShortName(t0, match.team_details?.[0]);
+    return { matchId: match.id, kind, headline, tag, badge, series: extractSeriesLabel(match) };
+  });
+}
+
+// ===== HOME VIEWS =====
+function renderHomeScreen() {
+  const filtered = allMatches.filter(m => matchesFilterQuery(m, topSearchQuery));
+  const liveList = filtered.filter(m => getMatchKind(m.status, m.title) === "Live");
+  const upcomingList = filtered.filter(m => getMatchKind(m.status, m.title) === "Upcoming");
+  const completedList = filtered.filter(m => getMatchKind(m.status, m.title) === "Completed");
+  const favs = getFavouritesState();
+  const forYouList = filtered.filter(m => isMatchFollowed(m, favs));
+  const effectiveForYou = forYouList.length ? forYouList : filtered.slice(0, 6);
+
+  let bodyHtml = "";
+
+  if (isLoadingMatches && !allMatches.length) {
+    bodyHtml = `
+      <div style="padding-top:16px">
+        <div class="cp-skeleton"></div>
+        <div class="cp-skeleton"></div>
+        <div class="cp-skeleton"></div>
+      </div>`;
+  } else if (matchesLoadError && !allMatches.length) {
+    bodyHtml = `
+      <div class="card" style="margin-top:16px">
+        <div class="cp-empty-card">
+          <b>Unable to load matches</b>
+          <div>${escapeHTML(matchesLoadError)}</div>
+          <button class="btn" style="margin-top:12px" data-action="retry-matches">Retry</button>
+        </div>
+      </div>`;
+  } else if (homeTab === "live") {
+    const stories = buildMatchDigestStories(filtered).slice(0, 3);
+    const todayItems = [...upcomingList.slice(0, 2), ...completedList.slice(0, 2)];
+
+    bodyHtml = `
+      <div class="h"><span>Live now</span><button class="h-link" data-jump-matches="live">All matches</button></div>
+      ${liveList.length
+        ? `<div class="hs">${liveList.slice(0, 6).map(renderLiveCarouselCard).join("")}</div>`
+        : `<div class="card"><div class="cp-empty-card"><b>No live matches right now</b>Check Upcoming or Finished fixtures.</div></div>`}
+
+      <div class="h"><span>Today's matches</span><button class="h-link" data-jump-matches="upcoming">See all</button></div>
+      ${todayItems.length
+        ? todayItems.map(m => `
+            <div class="th muted">${escapeHTML(extractSeriesLabel(m))}${getMatchKind(m.status, m.title) === "Completed" ? " · Finished" : ""}</div>
+            ${renderStandardMatchCard(m, { showTopMeta: false, showRightStatus: false })}
+          `).join("")
+        : `<div class="card"><div class="cp-empty-card">No additional fixtures found.</div></div>`}
+
+      <div class="h"><span>Top stories</span><button class="h-link" data-nav="news">See all</button></div>
+      ${stories.map(st => `
+        <div class="card is-clickable" data-open-match="${Number(st.matchId)}">
+          <div class="nw">
+            <div class="nt">${escapeHTML(st.badge)}</div>
+            <div>
+              <b>${escapeHTML(st.headline)}</b>
+              <div class="o" style="margin-top:4px">${escapeHTML(st.tag)} · ${escapeHTML(st.series)}</div>
+            </div>
+          </div>
+        </div>`).join("")}
+    `;
+  } else if (homeTab === "forYou") {
+    const stories = buildMatchDigestStories(effectiveForYou).slice(0, 3);
+    bodyHtml = `
+      <div class="h">
+        <span>${forYouList.length ? "Recommended for you" : "Featured for you"}</span>
+        <button class="h-link" data-nav="moreFavourites">${forYouList.length ? "Edit follows" : "Follow teams"}</button>
+      </div>
+      ${effectiveForYou.slice(0, 4).map(m => `
+        <div class="th muted">${escapeHTML(extractSeriesLabel(m))}</div>
+        ${renderStandardMatchCard(m, { showTopMeta: false, showRightStatus: false })}
+      `).join("")}
+      <div class="h"><span>Top stories</span><button class="h-link" data-nav="news">See all</button></div>
+      ${stories.map(st => `
+        <div class="card is-clickable" data-open-match="${Number(st.matchId)}">
+          <div class="nw">
+            <div class="nt">${escapeHTML(st.badge)}</div>
+            <div>
+              <b>${escapeHTML(st.headline)}</b>
+              <div class="o" style="margin-top:4px">${escapeHTML(st.tag)} · ${escapeHTML(st.series)}</div>
+            </div>
+          </div>
+        </div>`).join("")}
+    `;
+  } else if (homeTab === "upcoming") {
+    const groups = getSeriesGroups(upcomingList);
+    bodyHtml = groups.length
+      ? groups.map(g => `
+          <div class="th muted">${escapeHTML(g.matches[0]?.date || "Upcoming")} · ${escapeHTML(g.label)}</div>
+          ${g.matches.slice(0, 3).map(m => renderStandardMatchCard(m, { showTopMeta: false, showRightStatus: false })).join("")}
+        `).join("")
+      : `<div class="card" style="margin-top:16px"><div class="cp-empty-card"><b>No upcoming matches</b>Check Live or Finished tabs.</div></div>`;
+  } else {
+    const groups = getSeriesGroups(completedList);
+    bodyHtml = groups.length
+      ? groups.map(g => `
+          <div class="th muted">${escapeHTML(g.label)}</div>
+          ${g.matches.slice(0, 4).map(m => renderStandardMatchCard(m, { showTopMeta: false, showRightStatus: false })).join("")}
+        `).join("")
+      : `<div class="card" style="margin-top:16px"><div class="cp-empty-card"><b>No finished matches</b>Check Live or Upcoming tabs.</div></div>`;
   }
 
-  const balls = items.filter(item => item.type === "ball");
+  return `
+    ${renderTopBar({ isBrand: true })}
+    <div class="tabs wide-gap">
+      <button type="button" class="tab ${homeTab === "live" ? "on" : ""}" data-home-tab="live">Live</button>
+      <button type="button" class="tab ${homeTab === "forYou" ? "on" : ""}" data-home-tab="forYou">For You</button>
+      <button type="button" class="tab ${homeTab === "upcoming" ? "on" : ""}" data-home-tab="upcoming">Upcoming</button>
+      <button type="button" class="tab ${homeTab === "finished" ? "on" : ""}" data-home-tab="finished">Finished</button>
+    </div>
+    <div class="cp-main-scroll">${bodyHtml}</div>
+    ${renderBottomNav("home")}
+  `;
+}
 
-  const oversBox = document.getElementById("recentOvers");
-  if (oversBox) {
-    const groups = new Map();
-    [...balls].reverse().forEach(item => {
-      const overNumber = String(item.ball || "").split(".")[0];
-      const groupKey = `${item.innings_id}-${overNumber}`;
-      if (!groups.has(groupKey)) {
-        groups.set(groupKey, { over: overNumber, deliveries: [] });
-      }
-      groups.get(groupKey).deliveries.push(item);
-    });
+// ===== MATCHES VIEW =====
+function renderMatchesScreen() {
+  const filtered = allMatches.filter(m => matchesFilterQuery(m, topSearchQuery));
+  const favs = getFavouritesState();
 
-    const recentOvers = [...groups.values()].slice(-3).reverse();
+  let list = [];
+  if (matchesTab === "live") list = filtered.filter(m => getMatchKind(m.status, m.title) === "Live");
+  else if (matchesTab === "upcoming") list = filtered.filter(m => getMatchKind(m.status, m.title) === "Upcoming");
+  else if (matchesTab === "finished") list = filtered.filter(m => getMatchKind(m.status, m.title) === "Completed");
+  else {
+    const followed = filtered.filter(m => isMatchFollowed(m, favs));
+    list = followed.length ? followed : filtered;
+  }
 
-    oversBox.innerHTML = recentOvers.map(({ over, deliveries }) => {
-      const numericOver = Number(over);
-      const displayOverLabel = Number.isFinite(numericOver) ? `Over ${numericOver + 1}` : `${over} ov`;
-      return `
-        <div class="recent-over-row">
-          <span class="recent-over-label">${escapeHTML(displayOverLabel)}</span>
-          <div class="recent-over-balls">
-            ${deliveries.map(item => {
-              const result = item.result || "?";
-              return `<span class="recent-over-ball ${getBallClass(result)}">${escapeHTML(result)}</span>`;
-            }).join("")}
-          </div>
+  const groups = getSeriesGroups(list);
+
+  let bodyHtml = "";
+  if (isLoadingMatches && !allMatches.length) {
+    bodyHtml = `<div style="padding-top:16px"><div class="cp-skeleton"></div><div class="cp-skeleton"></div></div>`;
+  } else if (!groups.length) {
+    bodyHtml = `
+      <div class="card" style="margin-top:16px">
+        <div class="cp-empty-card">
+          <b>No matches in ${escapeHTML(matchesTab === "forYou" ? "For You" : matchesTab)}</b>
+          ${topSearchQuery ? "Try clearing your search filter." : "Check another match category above."}
         </div>
+      </div>`;
+  } else {
+    bodyHtml = groups.map(g => {
+      const collapsed = collapsedSeriesGroups.has(`${matchesTab}:${g.label}`);
+      return `
+        <div class="th">
+          <button type="button" class="th-toggle ${collapsed ? "is-collapsed" : ""}" data-toggle-series="${escapeHTML(`${matchesTab}:${g.label}`)}">
+            <span>${escapeHTML(g.label)}</span>
+            ${ICONS.chevronUpMuted}
+          </button>
+        </div>
+        ${collapsed ? "" : g.matches.map(m => renderStandardMatchCard(m, { showTopMeta: true, showRightStatus: true })).join("")}
       `;
     }).join("");
   }
 
-  if (!balls.length) {
-    box.innerHTML = '<p class="commentary-empty">Ball-by-ball commentary not available yet.</p>';
-    return;
+  return `
+    ${renderTopBar({ title: "Matches" })}
+    <div class="tabs wide-gap">
+      <button type="button" class="tab ${matchesTab === "live" ? "on" : ""}" data-matches-tab="live">Live</button>
+      <button type="button" class="tab ${matchesTab === "forYou" ? "on" : ""}" data-matches-tab="forYou">For You</button>
+      <button type="button" class="tab ${matchesTab === "upcoming" ? "on" : ""}" data-matches-tab="upcoming">Upcoming</button>
+      <button type="button" class="tab ${matchesTab === "finished" ? "on" : ""}" data-matches-tab="finished">Finished</button>
+    </div>
+    <div class="cp-main-scroll">${bodyHtml}</div>
+    ${renderBottomNav("matches")}
+  `;
+}
+
+// ===== SERIES HUB (OVERVIEW, MATCHES, POINTS, TEAMS, STATS, VENUES, NEWS) =====
+function renderSeriesScreen() {
+  const groups = getSeriesGroups(allMatches);
+  if (!groups.length) {
+    return `
+      ${renderTopBar({ title: "Series" })}
+      <div class="cp-main-scroll">
+        <div class="card" style="margin-top:16px">
+          <div class="cp-empty-card"><b>No series loaded yet</b>Pull or refresh when matches are available.</div>
+        </div>
+      </div>
+      ${renderBottomNav("series")}`;
   }
 
-  box.innerHTML = balls.map(item => {
-    const id = item.delivery_id || `${item.innings_id}-${item.ball}-${item.timestamp}`;
-    const isNew = id === previousDeliveryId;
-    const result = item.result || "?";
+  const activeGroup = groups.find(g => g.label === selectedSeriesName) || groups[0];
+  selectedSeriesName = activeGroup.label;
+  const sMatches = activeGroup.matches;
+  const teamCount = activeGroup.teams.size;
 
-    return `
-      <div class="commentary-item ${isNew ? "ball-new" : ""}">
-        <span class="commentary-over">${escapeHTML(item.ball)}</span>
-        <span class="ball-result ${getBallClass(result)}">${escapeHTML(result)}</span>
-        <div>
-          <div class="commentary-bowler">${escapeHTML(item.bowler || "")}</div>
-          <div class="commentary-text">${escapeHTML(item.text || "")}</div>
-        </div>
+  const headerCarousel = seriesTab === "overview" ? `
+    <div class="car">
+      ${groups.slice(0, 8).map((g, idx) => {
+        const isOn = g.label === activeGroup.label;
+        return `
+          <button type="button" class="sc ${idx % 2 === 1 ? "b" : ""} ${isOn ? "on" : ""}" data-select-series="${escapeHTML(g.label)}">
+            ${escapeHTML(g.label)}
+            ${isOn ? `<i>${ICONS.checkWhite}</i>` : ""}
+          </button>`;
+      }).join("")}
+    </div>` : "";
+
+  let tabBody = "";
+
+  if (seriesTab === "overview") {
+    const featured = sMatches.slice(0, 4);
+    const derivedPlayers = getObservedPlayersDirectory().filter(p =>
+      sMatches.some(m => p.matchIds.has(String(m.id)))
+    );
+    tabBody = `
+      <div class="h"><span>Featured matches</span><button class="h-link" data-series-tab="matches">All matches</button></div>
+      <div class="card">
+        ${featured.map(m => {
+          const { kind, id0, id1, details, statusText } = getCardTeamsAndScores(m);
+          return `
+            <div class="fm is-clickable" data-open-match="${Number(m.id)}">
+              <span class="t">${renderTeamBadgeMarkup(id0.displayName, details[0] || {}, { size: "sm" })}${escapeHTML(id0.shortName)}</span>
+              <span class="r">${escapeHTML(statusText)}<span>${escapeHTML(kind)} · ${escapeHTML(parseMatchHeaderMeta(m))}</span></span>
+              <span class="t" style="justify-content:flex-end">${escapeHTML(id1.shortName)}${renderTeamBadgeMarkup(id1.displayName, details[1] || {}, { size: "sm", blue: true })}</span>
+            </div>`;
+        }).join("")}
+      </div>
+
+      <div class="h"><span>Series stats</span><button class="h-link" data-series-tab="stats">See all</button></div>
+      <div class="seg">
+        <button type="button" class="sg ${seriesStatsMode === "batting" ? "on" : ""}" data-series-stats-mode="batting">Batting</button>
+        <button type="button" class="sg ${seriesStatsMode === "bowling" ? "on" : ""}" data-series-stats-mode="bowling">Bowling</button>
+      </div>
+      <div class="card">
+        ${derivedPlayers.length ? `
+          <table>
+            <tr><th>${seriesStatsMode === "batting" ? "Most runs" : "Most wickets"}</th><th>Mat</th><th>${seriesStatsMode === "batting" ? "Runs" : "Wkts"}</th><th>${seriesStatsMode === "batting" ? "4s/6s" : "Runs"}</th></tr>
+            ${derivedPlayers
+              .slice()
+              .sort((a, b) => seriesStatsMode === "batting" ? b.runs - a.runs : b.wickets - a.wickets)
+              .slice(0, 4)
+              .map(p => `
+                <tr class="is-clickable" data-open-player="${escapeHTML(p.key)}">
+                  <td><b>${escapeHTML(p.name)}</b> <span class="o">${escapeHTML(p.teamShort)}</span></td>
+                  <td>${p.matchIds.size}</td>
+                  <td><b>${seriesStatsMode === "batting" ? p.runs : p.wickets}</b></td>
+                  <td>${seriesStatsMode === "batting" ? `${p.fours}/${p.sixes}` : p.runsConceded}</td>
+                </tr>`).join("")}
+          </table>`
+          : `<div class="cp-empty-card">Open any match in this series to load live batting and bowling leaders.</div>`}
+      </div>
+
+      <div class="h"><span>Series info</span></div>
+      <div class="card">
+        <div class="kv"><span>Series</span><span>${escapeHTML(activeGroup.label)}</span></div>
+        <div class="kv"><span>Matches</span><span>${sMatches.length} in current feed (${activeGroup.liveCount} live)</span></div>
+        <div class="kv"><span>Teams</span><span>${teamCount}</span></div>
+        <div class="kv"><span>Status</span><span>${activeGroup.liveCount ? "In progress" : (activeGroup.upcomingCount ? "Scheduled" : "Completed")}</span></div>
       </div>`;
-  }).join("");
-}
-
-
-function normalizePlayerName(value = "") {
-  return String(value)
-    .toLowerCase()
-    .replace(/\((c|wk|vc)\)/g, "")
-    .replace(/[^a-z0-9]/g, "");
-}
-
-function updateLivePlayerTable(tableId, headers, livePlayers, mapPlayer, tableClass = "", isRowFresher = null) {
-  const box = document.getElementById(tableId);
-  if (!box || !livePlayers.length) return;
-
-  const rows = [...box.querySelectorAll("tbody tr")].map(row =>
-    [...row.cells].map((cell, idx) => {
-      if (idx === 0) {
-        const nameEl = cell.querySelector(".score-player-name");
-        if (nameEl) {
-          const disEl = cell.querySelector(".score-player-dismissal");
-          return {
-            name: nameEl.textContent.trim(),
-            dismissal: disEl ? disEl.textContent.trim() : ""
-          };
-        }
-      }
-      return cell.textContent.trim();
-    })
-  );
-
-  livePlayers.forEach(player => {
-    const newRow = mapPlayer(player);
-    const nextName = typeof newRow[0] === "object" ? newRow[0].name : newRow[0];
-    const normName = normalizePlayerName(nextName);
-    if (!normName) return;
-
-    const existingIndex = rows.findIndex(row => {
-      const existingName = typeof row[0] === "object" ? row[0].name : row[0];
-      const existingNorm = normalizePlayerName(existingName);
-      return existingNorm === normName ||
-        (existingNorm.length >= 4 && normName.length >= 4 &&
-          (existingNorm.includes(normName) || normName.includes(existingNorm)));
+  } else if (seriesTab === "matches") {
+    const filtered = sMatches.filter(m => {
+      if (seriesMatchesFilter === "all") return true;
+      const k = getMatchKind(m.status, m.title);
+      if (seriesMatchesFilter === "live") return k === "Live";
+      if (seriesMatchesFilter === "upcoming") return k === "Upcoming";
+      return k === "Completed";
     });
+    tabBody = `
+      <div class="seg" style="padding-top:12px">
+        <button type="button" class="sg ${seriesMatchesFilter === "all" ? "on" : ""}" data-series-match-filter="all">All</button>
+        <button type="button" class="sg ${seriesMatchesFilter === "live" ? "on" : ""}" data-series-match-filter="live">Live</button>
+        <button type="button" class="sg ${seriesMatchesFilter === "upcoming" ? "on" : ""}" data-series-match-filter="upcoming">Upcoming</button>
+        <button type="button" class="sg ${seriesMatchesFilter === "finished" ? "on" : ""}" data-series-match-filter="finished">Finished</button>
+      </div>
+      ${filtered.length
+        ? filtered.map(m => renderStandardMatchCard(m, { showTopMeta: true, showRightStatus: true })).join("")
+        : `<div class="card"><div class="cp-empty-card">No matches in this filter.</div></div>`}`;
+  } else if (seriesTab === "points") {
+    const standings = getDerivedSeriesStandings(sMatches);
+    tabBody = `
+      <div class="h"><span>Points table</span></div>
+      <div class="card">
+        ${standings.length ? `
+          <table>
+            <tr><th>Team</th><th>P</th><th>W</th><th>L</th><th>Pts</th></tr>
+            ${standings.map((row, idx) => `
+              <tr class="${idx < 4 ? "q" : ""} is-clickable" data-open-team="${escapeHTML(row.key)}">
+                <td>${idx + 1} &nbsp; <b>${escapeHTML(row.displayName)}</b></td>
+                <td>${row.played}</td>
+                <td>${row.won}</td>
+                <td>${row.lost}</td>
+                <td><b>${row.pts}</b></td>
+              </tr>`).join("")}
+          </table>
+          <div class="kv"><span class="o" style="flex:1;color:var(--cp-muted)">Derived from completed fixtures in this feed · Official NRR requires standings API</span></div>`
+          : `<div class="cp-empty-card">Standings unavailable for this series.</div>`}
+      </div>`;
+  } else if (seriesTab === "teams") {
+    const teamList = [...activeGroup.teams.values()];
+    tabBody = `
+      <div class="h"><span>Teams</span><span class="o">${teamList.length} teams</span></div>
+      <div class="grid">
+        ${teamList.map((t, idx) => `
+          <button type="button" class="tc" data-open-team="${escapeHTML(t.key)}">
+            ${renderTeamBadgeMarkup(t.displayName, t.detail || {}, { size: "l", blue: idx % 2 === 1 })}
+            <span>${escapeHTML(t.displayName)}</span>
+            <span class="o">${escapeHTML(t.shortName)}</span>
+          </button>`).join("")}
+      </div>`;
+  } else if (seriesTab === "stats") {
+    const derivedPlayers = getObservedPlayersDirectory().filter(p =>
+      sMatches.some(m => p.matchIds.has(String(m.id)))
+    );
+    tabBody = `
+      <div class="seg" style="padding-top:12px">
+        <button type="button" class="sg ${seriesStatsMode === "batting" ? "on" : ""}" data-series-stats-mode="batting">Batting</button>
+        <button type="button" class="sg ${seriesStatsMode === "bowling" ? "on" : ""}" data-series-stats-mode="bowling">Bowling</button>
+      </div>
+      ${derivedPlayers.length ? `
+        <div class="card">
+          <table>
+            <tr><th>${seriesStatsMode === "batting" ? "Most runs" : "Most wickets"}</th><th>Mat</th><th>${seriesStatsMode === "batting" ? "Runs" : "Wkts"}</th></tr>
+            ${derivedPlayers
+              .slice()
+              .sort((a, b) => seriesStatsMode === "batting" ? b.runs - a.runs : b.wickets - a.wickets)
+              .slice(0, 10)
+              .map((p, idx) => `
+                <tr class="is-clickable" data-open-player="${escapeHTML(p.key)}">
+                  <td>${idx + 1} &nbsp; <b>${escapeHTML(p.name)}</b> <span class="o">${escapeHTML(p.teamShort)}</span></td>
+                  <td>${p.matchIds.size}</td>
+                  <td><b>${seriesStatsMode === "batting" ? p.runs : p.wickets}</b></td>
+                </tr>`).join("")}
+          </table>
+        </div>`
+        : `<div class="card"><div class="cp-empty-card"><b>No series stats loaded yet</b>Open a live match in this series to populate player stats from the scorecard feed.</div></div>`}`;
+  } else if (seriesTab === "venues") {
+    const venues = new Set();
+    sMatches.forEach(m => {
+      const detail = matchDetailCache.get(String(m.id))?.data;
+      if (detail?.venue) venues.add(String(detail.venue).trim());
+    });
+    const venueList = [...venues];
+    tabBody = `
+      <div class="h"><span>Venues</span><span class="o">${venueList.length} venues</span></div>
+      ${venueList.length
+        ? venueList.map(v => `
+            <div class="card vc">
+              <b>${escapeHTML(v)}</b>
+              <div class="o">${escapeHTML(activeGroup.label)}</div>
+            </div>`).join("")
+        : `<div class="card"><div class="cp-empty-card"><b>Venue breakdown unavailable</b>The current upstream match feed does not publish venue averages or stadium records for ${escapeHTML(activeGroup.label)}.</div></div>`}`;
+  } else {
+    const stories = buildMatchDigestStories(sMatches);
+    tabBody = `
+      <div class="h"><span>Series updates</span></div>
+      ${stories.map(st => `
+        <div class="card is-clickable" data-open-match="${Number(st.matchId)}">
+          <div class="nw">
+            <div class="nt">${escapeHTML(st.badge)}</div>
+            <div>
+              <b>${escapeHTML(st.headline)}</b>
+              <div class="o" style="margin-top:4px">${escapeHTML(st.tag)} · ${escapeHTML(st.series)}</div>
+            </div>
+          </div>
+        </div>`).join("")}`;
+  }
 
-    if (existingIndex >= 0) {
-      if (!isRowFresher || isRowFresher(newRow, rows[existingIndex])) {
-        const existingRow = rows[existingIndex];
-        if (typeof newRow[0] === "object" && typeof existingRow[0] === "object" && existingRow[0].dismissal && !newRow[0].dismissal) {
-          newRow[0].dismissal = existingRow[0].dismissal;
-        }
-        rows[existingIndex] = newRow;
-      }
-    } else {
-      rows.push(newRow);
-    }
+  return `
+    <div class="hd">
+      ${headerCarousel}
+      <button type="button" class="ttl-btn" data-action="open-series-picker">
+        <span>${escapeHTML(activeGroup.label)}</span>
+        ${ICONS.chevronDownBlue}
+      </button>
+      <div class="o" style="padding:2px 0 8px">${sMatches.length} matches · ${teamCount} teams${activeGroup.liveCount ? ` · ${activeGroup.liveCount} live` : ""}</div>
+    </div>
+    <div class="tabs">
+      <button type="button" class="tab ${seriesTab === "overview" ? "on" : ""}" data-series-tab="overview">Overview</button>
+      <button type="button" class="tab ${seriesTab === "matches" ? "on" : ""}" data-series-tab="matches">Matches</button>
+      <button type="button" class="tab ${seriesTab === "points" ? "on" : ""}" data-series-tab="points">Points Table</button>
+      <button type="button" class="tab ${seriesTab === "teams" ? "on" : ""}" data-series-tab="teams">Teams</button>
+      <button type="button" class="tab ${seriesTab === "stats" ? "on" : ""}" data-series-tab="stats">Stats</button>
+      <button type="button" class="tab ${seriesTab === "venues" ? "on" : ""}" data-series-tab="venues">Venues</button>
+      <button type="button" class="tab ${seriesTab === "news" ? "on" : ""}" data-series-tab="news">News</button>
+    </div>
+    <div class="cp-main-scroll">${tabBody}</div>
+    ${renderBottomNav("series")}
+  `;
+}
+
+// ===== NEWS VIEW =====
+function renderNewsScreen() {
+  const filtered = allMatches.filter(m => matchesFilterQuery(m, topSearchQuery));
+  const stories = buildMatchDigestStories(filtered).filter(st => {
+    if (newsChip === "all") return true;
+    if (newsChip === "live") return st.kind === "Live";
+    if (newsChip === "results") return st.kind === "Completed";
+    return st.kind === "Upcoming";
   });
 
-  box.innerHTML = renderTable(headers, rows, tableClass);
+  return `
+    ${renderTopBar({ title: "News" })}
+    <div class="chips top-chips">
+      <button type="button" class="chip sm ${newsChip === "all" ? "on" : ""}" data-news-chip="all">All</button>
+      <button type="button" class="chip sm ${newsChip === "live" ? "on" : ""}" data-news-chip="live">Live updates</button>
+      <button type="button" class="chip sm ${newsChip === "results" ? "on" : ""}" data-news-chip="results">Results</button>
+      <button type="button" class="chip sm ${newsChip === "previews" ? "on" : ""}" data-news-chip="previews">Previews</button>
+    </div>
+    <div class="cp-main-scroll">
+      <div class="h"><span>Match digests</span><span class="o">Live feed</span></div>
+      ${stories.length
+        ? stories.map(st => `
+            <div class="card is-clickable" data-open-match="${Number(st.matchId)}">
+              <div class="nw">
+                <div class="nt">${escapeHTML(st.badge)}</div>
+                <div>
+                  <b>${escapeHTML(st.headline)}</b>
+                  <div class="o" style="margin-top:4px">${escapeHTML(st.tag)} · ${escapeHTML(st.series)}</div>
+                </div>
+              </div>
+            </div>`).join("")
+        : `<div class="card"><div class="cp-empty-card">No match digests available in this filter.</div></div>`}
+      <div class="o" style="padding:8px 20px">Editorial articles and video highlights are unavailable from the current scores API; showing real-time match digests from active fixtures.</div>
+    </div>
+    ${renderBottomNav("news")}
+  `;
 }
 
-function syncMiniPlayersToScorecard(mini) {
-  if (!mini) return;
-  const liveBatters = [
-    mini.batsmanStriker,
-    mini.batsmanNonStriker
-  ].filter(p => p && String(p.name || "").trim());
+// ===== MATCH CENTRE (INFO, LIVE, COMMENTARY, SCORECARD, HISTORY, POINTS TABLE) =====
+function formatUdrsSummary(udrs, t0Id, t1Id, teamDetails) {
+  if (!udrs || typeof udrs !== "object") return "";
+  const id0 = Number(teamDetails?.[0]?.id || 0);
+  const id1 = Number(teamDetails?.[1]?.id || 0);
+  const u1Id = Number(udrs.team1Id || 0);
+  const u2Id = Number(udrs.team2Id || 0);
+  const labelFor = (uId, fallbackIdx) => {
+    if (uId && id0 && uId === id0) return t0Id.shortName;
+    if (uId && id1 && uId === id1) return t1Id.shortName;
+    return fallbackIdx === 1 ? t0Id.shortName : t1Id.shortName;
+  };
+  const parts = [];
+  if (udrs.team1Remaining !== undefined && udrs.team1Remaining !== null) {
+    parts.push(`${labelFor(u1Id, 1)} ${udrs.team1Remaining} left`);
+  }
+  if (udrs.team2Remaining !== undefined && udrs.team2Remaining !== null) {
+    parts.push(`${labelFor(u2Id, 2)} ${udrs.team2Remaining} left`);
+  }
+  return parts.join(" · ");
+}
 
-  const battingSignature = JSON.stringify(liveBatters.map(p =>
-    [p.name, p.runs, p.balls, p.fours, p.sixes, p.strikeRate]
-  ));
-  if (scorecardRenderSignatures.get("miniBatting") === battingSignature) {
+function renderMatchCentreTabContent(key) {
+  const match = allMatches.find(m => String(m.id) === key) || { id: key, title: "Match Centre" };
+  const store = matchAuthoritativeStore.get(key);
+  const detail = store?.data || matchDetailCache.get(key)?.data || {};
+  const commEntry = matchCommentaryCache.get(key);
+  const comm = commEntry?.data || {};
+  const mini = comm?.miniscore || null;
+
+  const teams = Array.isArray(detail.teams) && detail.teams.length >= 2
+    ? detail.teams
+    : (Array.isArray(match.teams) ? match.teams : []);
+  const teamDetails = Array.isArray(detail.team_details) && detail.team_details.length >= 2
+    ? detail.team_details
+    : (Array.isArray(match.team_details) ? match.team_details : []);
+  const t0Id = resolveTeamIdentity(teams[0] || teamDetails[0]?.name || "Team 1", teamDetails[0] || {});
+  const t1Id = resolveTeamIdentity(teams[1] || teamDetails[1]?.name || "Team 2", teamDetails[1] || {});
+
+  const kind = getMatchKind(mini?.customStatus || mini?.status || detail.status || match.status, detail.title || match.title);
+  currentOpenMatchKind = kind;
+  const headerTitle = teams.length >= 2 ? `${t0Id.displayName} v ${t1Id.displayName}` : (detail.title || match.title || "Match Centre");
+  const headerSub = `${parseMatchHeaderMeta(match)} · ${extractSeriesLabel(match)}`;
+  const rawInningsInfo = resolveInningsDisplay(match, detail, mini, kind);
+  const activeBallsForInnings = getActiveInningsBalls(comm.commentary || [], mini, rawInningsInfo.inningsNumber, key);
+  const inningsInfo = reconcilePendingDeliveriesDisplay(rawInningsInfo, activeBallsForInnings, kind);
+  const favs = getFavouritesState();
+  const isNotifOn = favs.matches.includes(key);
+  const matchFormat = String(mini?.matchScoreDetails?.matchFormat || detail?.matchFormat || "").trim();
+  const matchState = String(mini?.matchScoreDetails?.state || "").trim();
+  const udrsSummary = formatUdrsSummary(mini?.matchUdrs, t0Id, t1Id, teamDetails);
+  const localSchedule = formatUpcomingTiming(match);
+
+  let tabContent = "";
+
+  if (currentMatchCentreTab === "live") {
+    const activeBatters = extractActiveBatters(mini, detail, kind);
+    const activeBowlers = extractCurrentBowlers(mini, detail, inningsInfo, kind);
+    const chase = extractChaseMetrics(mini, detail, inningsInfo, kind);
+    const activeBalls = activeBallsForInnings;
+    const latestBall = activeBalls.length ? activeBalls[activeBalls.length - 1] : null;
+    const statusBannerText = String(mini?.customStatus || mini?.status || detail.status || match.status || "").trim();
+    const evDisplay = formatLiveEventHeadline(latestBall, kind, statusBannerText);
+
+    const leftSuffix = [
+      inningsInfo.leftTeam.isDeclared ? "d" : "",
+      inningsInfo.leftTeam.isFollowOn ? "f/o" : ""
+    ].filter(Boolean).join(" ");
+    const rightSuffix = [
+      inningsInfo.rightTeam.isDeclared ? "d" : "",
+      inningsInfo.rightTeam.isFollowOn ? "f/o" : ""
+    ].filter(Boolean).join(" ");
+
+    const leftScore = inningsInfo.leftTeam.runs !== null && inningsInfo.leftTeam.runs !== undefined
+      ? `${inningsInfo.leftTeam.runs}-${inningsInfo.leftTeam.wickets ?? 0}${leftSuffix ? leftSuffix : ""}`
+      : (kind === "Upcoming" ? localSchedule.time : "—");
+    const leftOv = inningsInfo.leftTeam.overs !== null && inningsInfo.leftTeam.overs !== undefined
+      ? `(${inningsInfo.leftTeam.overs})`
+      : "";
+
+    const rightHasScore = inningsInfo.rightTeam.runs !== null && inningsInfo.rightTeam.runs !== undefined;
+    const rightScore = rightHasScore
+      ? `${inningsInfo.rightTeam.runs}-${inningsInfo.rightTeam.wickets ?? 0}${rightSuffix ? rightSuffix : ""}`
+      : (kind === "Upcoming" ? "Scheduled" : "Yet to bat");
+    const rightOv = rightHasScore && inningsInfo.rightTeam.overs !== null && inningsInfo.rightTeam.overs !== undefined
+      ? `(${inningsInfo.rightTeam.overs})`
+      : "";
+
+    // Over ribbon (commentary overs with recentOvsStats fallback)
+    const scoreOvBalls = oversToBallCount(inningsInfo.leftTeam.overs);
+    const groupedOvers = groupBallsIntoOvers(activeBalls, scoreOvBalls);
+    const curGroup = groupedOvers.currentOverGroup;
+    const prevGroup = groupedOvers.allOversGroups.length >= 2
+      ? groupedOvers.allOversGroups[groupedOvers.allOversGroups.length - 2]
+      : null;
+    const recentSegments = (!curGroup && !prevGroup) ? parseRecentOvsStats(mini?.recentOvsStats) : [];
+
+    const renderBallToken = rawVal => {
+      const res = String(rawVal ?? "").trim().toUpperCase();
+      let cls = "d";
+      let txt = res || "·";
+      if (res === "0") txt = "·";
+      else if (res === "4") cls = "d f";
+      else if (res === "6") cls = "d s";
+      else if (res === "W" || res.startsWith("W+")) cls = "d w";
+      else if (/^[123]$/.test(res)) cls = "d r";
+      return `<span class="${cls}">${escapeHTML(txt)}</span>`;
+    };
+
+    const emptySlotsCount = curGroup ? Math.max(0, 6 - curGroup.legalBallCount) : 0;
+
+    // Partnership & Last Wicket (batter name + runs + balls only)
+    const pRuns = mini?.partnerShip?.runs;
+    const pBalls = mini?.partnerShip?.balls;
+    const pshipText = pRuns !== undefined && pRuns !== null
+      ? `${pRuns}${pBalls !== undefined && pBalls !== null ? ` (${pBalls})` : ""}`
+      : "—";
+    const lw = parseLastWicketInfo(mini, detail, inningsInfo.inningsNumber, activeBatters);
+    const lwText = lw
+      ? `${lw.name}${lw.runs !== null ? ` ${lw.runs}(${lw.balls ?? 0})` : ""}`
+      : "—";
+
+    // Latest performance (Last 5/10 overs)
+    const latestPerf = Array.isArray(mini?.latestPerformance) ? mini.latestPerformance : [];
+
+    // Yet to Bat
+    const yetToBat = Array.isArray(mini?.yetToBat) ? mini.yetToBat
+      : Array.isArray(detail?.yetToBat) ? detail.yetToBat : [];
+
+    // Sync timestamp
+    const updatedClock = formatLocalUpdateClock(mini?.responseLastUpdated || commEntry?.fetchedAt);
+
+    // Interactive Poll
+    const savedVote = getLocalMatchVote(key);
+    const voteLeftPct = savedVote ? (savedVote.teamKey === t0Id.key ? 100 : 0) : 50;
+    const voteRightPct = savedVote ? (savedVote.teamKey === t1Id.key ? 100 : 0) : 50;
+
+    tabContent = `
+      <div class="hero-mc">
+        <div class="ev">
+          <span>${escapeHTML(evDisplay.big)}</span>
+          ${evDisplay.sub ? `<span class="ev-sub">${escapeHTML(evDisplay.sub)}</span>` : ""}
+          ${kind === "Live" ? '<span class="live">LIVE</span>' : ""}
+        </div>
+        <div class="sc">
+          <span class="sc-bat">
+            ${escapeHTML(inningsInfo.leftTeam.fullName)}
+            <span class="n" style="font-size:18px"> ${escapeHTML(leftScore)}</span>
+            ${leftOv ? `<span class="o">${escapeHTML(leftOv)}</span>` : ""}
+          </span>
+          <span class="sc-opp">
+            ${escapeHTML(inningsInfo.rightTeam.fullName)}
+            ${rightHasScore ? `<b class="n"> ${escapeHTML(rightScore)}</b> ${escapeHTML(rightOv)}` : (kind === "Upcoming" ? ` · ${escapeHTML(localSchedule.date !== "Upcoming" ? localSchedule.date : "Upcoming")}` : " · Yet to bat")}
+          </span>
+        </div>
+      </div>
+
+      ${(curGroup || prevGroup) ? `
+        <div class="card">
+          <div class="ov">
+            ${prevGroup ? `<span style="font-weight:600;white-space:nowrap">Over ${prevGroup.displayOverNumber}</span><span class="d r">${prevGroup.totalRuns}</span><span class="sep"></span>` : ""}
+            ${curGroup ? `
+              <span style="font-weight:600;white-space:nowrap">Over ${curGroup.displayOverNumber}</span>
+              ${curGroup.deliveries.map(d => renderBallToken(d?.result)).join("")}
+              ${Array.from({ length: emptySlotsCount }, () => '<span class="d"></span>').join("")}
+              <span style="font-weight:700;white-space:nowrap">= ${curGroup.totalRuns}</span>
+            ` : ""}
+          </div>
+        </div>` : recentSegments.length ? `
+        <div class="card">
+          <div class="ov">
+            <span style="font-weight:600;white-space:nowrap">Recent</span>
+            ${recentSegments.map((seg, sIdx) => `
+              ${sIdx > 0 ? '<span class="sep"></span>' : ""}
+              ${seg.map(renderBallToken).join("")}
+            `).join("")}
+          </div>
+        </div>` : ""}
+
+      <div class="card">
+        ${kind === "Upcoming" ? `
+          <div class="g">
+            <span>Start time <b>${escapeHTML(localSchedule.combined)}</b></span>
+            ${matchFormat ? `<span>Format <b>${escapeHTML(matchFormat)}</b></span>` : ""}
+          </div>
+          <div class="g">
+            <span>Status <b>${escapeHTML(statusBannerText || "Upcoming")}</b></span>
+            ${detail.venue ? `<span>Venue <b>${escapeHTML(detail.venue)}</b></span>` : ""}
+          </div>
+        ` : `
+          ${chase.isChaseInnings && !chase.isEffectivelyCompleted ? `
+            <div class="g">
+              <span>Runs needed <b>${chase.runsNeeded ?? "—"}</b></span>
+              <span>Balls rem <b>${chase.ballsRemaining ?? "—"}</b></span>
+            </div>` : ""}
+          <div class="g">
+            <span>CRR <b>${chase.crr ?? "—"}</b></span>
+            ${chase.rrr ? `<span>RRR <b>${chase.rrr}</b></span>` : ""}
+            ${chase.target ? `<span>Target <b>${chase.target}</b></span>` : `<span>Status <b>${escapeHTML(matchState || kind)}</b></span>`}
+          </div>
+          ${(latestPerf.length || udrsSummary) ? `
+            <div class="perf-row">
+              ${latestPerf.map(p => `<span>${escapeHTML(p.label)}: <b>${escapeHTML(p.runs ?? 0)}/${escapeHTML(p.wkts ?? 0)}</b></span>`).join("")}
+              ${udrsSummary ? `<span>DRS: <b>${escapeHTML(udrsSummary)}</b></span>` : ""}
+            </div>` : ""}
+          ${(matchFormat || updatedClock) ? `
+            <div class="live-sync-note">
+              <span>${escapeHTML([matchFormat, matchState].filter(Boolean).join(" · ") || kind)}</span>
+              ${updatedClock ? `<span>Synced ${escapeHTML(updatedClock)}</span>` : ""}
+            </div>` : ""}
+        `}
+      </div>
+
+      ${activeBatters.length ? `
+        <div class="card">
+          <table>
+            <tr><th>Batter</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr>
+            ${activeBatters.map(b => `
+              <tr>
+                <td><b>${escapeHTML(b.name)}</b>${b.isStriker ? " *" : ""}</td>
+                <td><b>${escapeHTML(b.runs)}</b></td>
+                <td>${escapeHTML(b.balls)}</td>
+                <td>${escapeHTML(b.fours)}</td>
+                <td>${escapeHTML(b.sixes)}</td>
+                <td>${escapeHTML(b.sr)}</td>
+              </tr>`).join("")}
+          </table>
+          <div class="ft">
+            <span>P'ship <b>${escapeHTML(pshipText)}</b></span>
+            <span>L' Wkt <b>${escapeHTML(lwText)}</b></span>
+          </div>
+        </div>` : ""}
+
+      ${activeBowlers.length ? `
+        <div class="card">
+          <table>
+            <tr><th>Bowler</th><th>O</th><th>M</th><th>R</th><th>W</th><th>Eco</th></tr>
+            ${activeBowlers.map(bw => `
+              <tr>
+                <td><b>${escapeHTML(bw.name)}</b>${bw.active ? " *" : ""}</td>
+                <td>${escapeHTML(bw.overs)}</td>
+                <td>${escapeHTML(bw.maidens ?? 0)}</td>
+                <td>${escapeHTML(bw.runs)}</td>
+                <td><b>${escapeHTML(bw.wickets)}</b></td>
+                <td>${escapeHTML(bw.eco)}</td>
+              </tr>`).join("")}
+          </table>
+        </div>` : ""}
+
+      ${kind === "Live" ? `
+        <div class="card">
+          <div class="ch">Yet to bat</div>
+          <div style="padding:8px 12px 12px;line-height:1.6;font-weight:600">
+            ${yetToBat.length
+              ? escapeHTML(yetToBat.map(p => typeof p === "string" ? p : (p.name || p.batName || "")).filter(Boolean).join(", "))
+              : `<span class="o" style="font-size:12px">Remaining batting order is not provided by the current live feed.</span>`}
+          </div>
+        </div>` : ""}
+
+      <div class="card">
+        <div class="ch">Who will win?</div>
+        <div class="o" style="padding:2px 12px 10px">${savedVote ? `You picked ${escapeHTML(savedVote.shortName)} · saved on this device` : "Tap a team to cast your prediction"}</div>
+        <button type="button" class="pl ${savedVote?.teamKey === t0Id.key ? "is-voted" : ""}" data-vote-team="0">
+          <i style="width:${savedVote ? voteLeftPct : 0}%"></i>
+          ${renderTeamBadgeMarkup(t0Id.displayName, teamDetails[0] || {}, { size: "mc" })}
+          <span style="flex:1">${escapeHTML(t0Id.displayName)}</span>
+          <span class="n">${savedVote ? `${voteLeftPct}%` : "Vote"}</span>
+        </button>
+        <button type="button" class="pl ${savedVote?.teamKey === t1Id.key ? "is-voted" : ""}" data-vote-team="1">
+          <i style="width:${savedVote ? voteRightPct : 0}%"></i>
+          ${renderTeamBadgeMarkup(t1Id.displayName, teamDetails[1] || {}, { size: "mc", blue: true })}
+          <span style="flex:1">${escapeHTML(t1Id.displayName)}</span>
+          <span class="n">${savedVote ? `${voteRightPct}%` : "Vote"}</span>
+        </button>
+        <div style="height:4px"></div>
+      </div>`;
+  } else if (currentMatchCentreTab === "scorecard") {
+    const allInn = inningsInfo.allInnings;
+    const pillTeams = allInn.length >= 2
+      ? allInn.map((inn, i) => ({
+          label: `${inn.short}${inn.runs !== null && inn.runs !== undefined ? ` ${inn.runs}-${inn.wickets ?? 0}${inn.overs !== null && inn.overs !== undefined ? ` (${inn.overs})` : ""}` : ""}`,
+          idx: i
+        }))
+      : [
+          { label: t0Id.displayName, idx: 0 },
+          { label: t1Id.displayName, idx: 1 }
+        ];
+    if (currentScorecardInningsIdx < 0 || currentScorecardInningsIdx >= pillTeams.length) {
+      currentScorecardInningsIdx = allInn.length ? Math.min(allInn.length - 1, pillTeams.length - 1) : 0;
+    }
+
+    const selectedInn = allInn[currentScorecardInningsIdx] || null;
+    const latestInnId = allInn.length ? allInn[allInn.length - 1].inningsId : 1;
+    const targetInnId = selectedInn?.inningsId || latestInnId;
+    const isCurrentDetailedInnings = !selectedInn || selectedInn.inningsId === latestInnId;
+
+    const storedBatters = store?.battingByInnings?.get(targetInnId);
+    const storedBowlers = store?.bowlingByInnings?.get(targetInnId);
+    const batters = storedBatters?.length ? storedBatters : (isCurrentDetailedInnings && Array.isArray(detail.batting) ? detail.batting : []);
+    const bowlers = storedBowlers?.length ? storedBowlers : (isCurrentDetailedInnings && Array.isArray(detail.bowling) ? detail.bowling : []);
+
+    // Derive Fall of Wickets from sanitized commentary wickets in that innings
+    const fowItems = [];
+    const innBalls = getActiveInningsBalls(comm.commentary || [], mini, targetInnId, key);
+    let wktCounter = 0;
+    innBalls.forEach(b => {
+      const r = String(b.result || "").toUpperCase();
+      if (b.is_wicket || r === "W" || r.startsWith("W+")) {
+        wktCounter += 1;
+        fowItems.push(`<b>${wktCounter}</b> (${escapeHTML(b.ball || "—")})`);
+      }
+    });
+    if (!fowItems.length && selectedInn && Number(selectedInn.wickets || 0) > 0 && isCurrentDetailedInnings) {
+      const lwFallback = parseLastWicketInfo(mini, detail, targetInnId, []);
+      if (lwFallback?.name) {
+        fowItems.push(`<b>Last Wkt:</b> ${escapeHTML(lwFallback.name)}${lwFallback.runs !== null ? ` ${lwFallback.runs}(${lwFallback.balls ?? 0})` : ""}`);
+      }
+    }
+
+    const totalWides = bowlers.reduce((sum, bw) => sum + Number(bw.wides || 0), 0);
+    const totalNoBalls = bowlers.reduce((sum, bw) => sum + Number(bw.no_balls || 0), 0);
+
+    const headTitle = selectedInn?.fullName || pillTeams[currentScorecardInningsIdx]?.label || "Innings";
+    const headSuffix = [
+      selectedInn?.isDeclared ? "d" : "",
+      selectedInn?.isFollowOn ? "f/o" : ""
+    ].filter(Boolean).join(" ");
+    const headScore = selectedInn && selectedInn.runs !== undefined && selectedInn.runs !== null
+      ? `${selectedInn.runs}-${selectedInn.wickets ?? 0}${headSuffix ? headSuffix : ""}`
+      : "—";
+    const headOvers = selectedInn && selectedInn.overs !== undefined && selectedInn.overs !== null
+      ? `(${selectedInn.overs} ov)`
+      : "";
+
+    tabContent = `
+      <div class="pills pills-scroll">
+        ${pillTeams.map((pt, i) => `
+          <button type="button" class="pill ${currentScorecardInningsIdx === i ? "on" : ""}" data-sc-innings="${i}">${escapeHTML(pt.label)}</button>`).join("")}
+      </div>
+      <div class="card">
+        <div class="sm innings-head">
+          <span style="font-weight:700">${escapeHTML(headTitle)}</span>
+          <b>${escapeHTML(headScore)} <span style="font-weight:400;color:var(--cp-hero-dim)">${escapeHTML(headOvers)}</span></b>
+        </div>
+        ${batters.length ? `
+          <table>
+            <tr><th>Batter</th><th>R</th><th>B</th><th>4s</th><th>6s</th><th>SR</th></tr>
+            ${batters.map(b => `
+              <tr>
+                <td><b>${escapeHTML(b.name || "Batter")}</b><span class="o">${escapeHTML(b.dismissal || "not out")}</span></td>
+                <td><b>${escapeHTML(b.runs ?? 0)}</b></td>
+                <td>${escapeHTML(b.balls ?? 0)}</td>
+                <td>${escapeHTML(b.fours ?? 0)}</td>
+                <td>${escapeHTML(b.sixes ?? 0)}</td>
+                <td>${escapeHTML(b.sr ?? "—")}</td>
+              </tr>`).join("")}
+          </table>
+          ${(totalWides > 0 || totalNoBalls > 0) ? `
+            <div class="sm">
+              <span>Bowling extras</span>
+              <span><b>${totalWides + totalNoBalls}</b> <span class="o">(wd ${totalWides}, nb ${totalNoBalls})</span></span>
+            </div>` : ""}
+          <div class="sm"><span><b>Total</b></span><b>${escapeHTML(headScore)} <span style="font-weight:400;color:var(--cp-muted)">${escapeHTML(headOvers)}</span></b></div>`
+          : `<div class="cp-empty-card">${selectedInn ? "Full batter-by-batter scorecard for earlier innings is not provided by this live endpoint." : "Batting scorecard will appear once play starts."}</div>`}
+      </div>
+      ${fowItems.length ? `
+        <div class="card">
+          <div class="ch bordered">Fall of wickets</div>
+          <div style="padding:12px;line-height:1.7;font-variant-numeric:tabular-nums">${fowItems.join(" · ")}</div>
+        </div>` : ""}
+      ${bowlers.length ? `
+        <div class="card">
+          <table>
+            <tr><th>Bowler</th><th>O</th><th>M</th><th>R</th><th>W</th><th>Eco</th></tr>
+            ${bowlers.map(bw => {
+              const extrasNote = [
+                Number(bw.wides || 0) > 0 ? `wd ${bw.wides}` : "",
+                Number(bw.no_balls || 0) > 0 ? `nb ${bw.no_balls}` : ""
+              ].filter(Boolean).join(", ");
+              return `
+                <tr>
+                  <td><b>${escapeHTML(bw.name || "Bowler")}</b>${extrasNote ? `<span class="o">${escapeHTML(extrasNote)}</span>` : ""}</td>
+                  <td>${escapeHTML(bw.overs ?? "—")}</td>
+                  <td>${escapeHTML(bw.maidens ?? 0)}</td>
+                  <td>${escapeHTML(bw.runs ?? "—")}</td>
+                  <td><b>${escapeHTML(bw.wickets ?? 0)}</b></td>
+                  <td>${escapeHTML(bw.economy ?? bw.econ ?? bw.eco ?? "—")}</td>
+                </tr>`;
+            }).join("")}
+          </table>
+        </div>` : ""}`;
+  } else if (currentMatchCentreTab === "commentary") {
+    const allCommItems = Array.isArray(comm.commentary) ? comm.commentary : [];
+    const balls = allCommItems.filter(item => item && item.type === "ball");
+    const infoItems = allCommItems.filter(item => item && item.type === "info" && String(item.text || "").trim());
+
+    const filteredBalls = balls.filter(item => {
+      if (commentaryFilter === "info") return false;
+      const res = String(item.result || "").trim().toUpperCase();
+      if (commentaryFilter === "wickets") return item.is_wicket || res === "W" || res.startsWith("W+");
+      if (commentaryFilter === "boundaries") return res === "4" || res === "6";
+      return true;
+    });
+
+    // Group balls by over (newest first)
+    const oversMap = new Map();
+    filteredBalls.forEach(item => {
+      const coord = parseBallCoordinate(item.ball);
+      const ovKey = coord.valid ? `${item.innings_id || 1}:${coord.overIdx}` : `other:${item.ball || ""}`;
+      if (!oversMap.has(ovKey)) {
+        oversMap.set(ovKey, {
+          overNum: coord.valid ? coord.overIdx + 1 : null,
+          inningsId: item.innings_id || 1,
+          balls: [],
+          totalRuns: 0
+        });
+      }
+      const g = oversMap.get(ovKey);
+      g.balls.push(item);
+      g.totalRuns += parseDeliveryRuns(item);
+    });
+
+    const overGroups = [...oversMap.values()];
+    const visibleGroups = overGroups.slice(0, commentaryVisibleOversLimit);
+    const hasMore = overGroups.length > commentaryVisibleOversLimit;
+
+    const headScore = inningsInfo.leftTeam.runs !== null && inningsInfo.leftTeam.runs !== undefined
+      ? `${inningsInfo.leftTeam.runs}-${inningsInfo.leftTeam.wickets ?? 0}`
+      : "—";
+    const headOv = inningsInfo.leftTeam.overs !== null && inningsInfo.leftTeam.overs !== undefined
+      ? `(${inningsInfo.leftTeam.overs})`
+      : "";
+    const latestPerfText = Array.isArray(mini?.latestPerformance) && mini.latestPerformance.length
+      ? mini.latestPerformance.map(p => `${p.label}: ${p.runs ?? 0}/${p.wkts ?? 0}`).join(" · ")
+      : "";
+
+    tabContent = `
+      <div class="pills pills-scroll">
+        <button type="button" class="pill ${commentaryFilter === "all" ? "on" : ""}" data-comm-filter="all">All</button>
+        <button type="button" class="pill ${commentaryFilter === "wickets" ? "on" : ""}" data-comm-filter="wickets">Wickets</button>
+        <button type="button" class="pill ${commentaryFilter === "boundaries" ? "on" : ""}" data-comm-filter="boundaries">Boundaries</button>
+        <button type="button" class="pill ${commentaryFilter === "overs" ? "on" : ""}" data-comm-filter="overs">Overs</button>
+        ${infoItems.length ? `<button type="button" class="pill ${commentaryFilter === "info" ? "on" : ""}" data-comm-filter="info">Updates</button>` : ""}
+      </div>
+      <div class="os">
+        <div style="display:flex;justify-content:space-between">
+          <span style="font-weight:700">${escapeHTML(inningsInfo.leftTeam.fullName)} <b>${escapeHTML(headScore)}</b> <span class="o">${escapeHTML(headOv)}</span></span>
+          <span class="o">${mini?.currentRunRate ? `CRR ${mini.currentRunRate}` : escapeHTML(kind)}</span>
+        </div>
+        <div style="margin-top:6px;font-weight:600">${escapeHTML(mini?.customStatus || mini?.status || detail.status || match.status || "Live commentary")}</div>
+        ${latestPerfText ? `<div class="o" style="margin-top:4px">${escapeHTML(latestPerfText)}</div>` : ""}
+      </div>
+      ${(commentaryFilter === "all" || commentaryFilter === "info") && infoItems.length ? `
+        <div class="card">
+          ${infoItems.slice(0, commentaryFilter === "info" ? 25 : 4).map(inf => `
+            <div class="rw rw-info">
+              <span class="rw-info-tag">Update</span>
+              <span>${escapeHTML(inf.text)}</span>
+            </div>`).join("")}
+        </div>` : ""}
+      ${commentaryFilter !== "info" ? `
+        ${visibleGroups.length ? visibleGroups.map((g, idx) => `
+          ${idx > 0 || commentaryFilter === "overs" ? `
+            <div class="os">
+              <div style="display:flex;justify-content:space-between">
+                <span style="font-weight:700">${g.overNum ? `Over ${g.overNum}` : "Recent"}</span>
+                <b>${g.totalRuns} ${g.totalRuns === 1 ? "run" : "runs"}</b>
+              </div>
+            </div>` : ""}
+          ${commentaryFilter !== "overs" ? `
+            <div class="card">
+              ${g.balls.map(b => {
+                const res = String(b.result || "").trim().toUpperCase();
+                const rcCls = res === "4" ? "rc f" : res === "6" ? "rc s" : (b.is_wicket || res === "W" || res.startsWith("W+")) ? "rc w" : res === "0" ? "rc d" : "rc";
+                const rcText = res === "0" ? "·" : (res || "·");
+                const titleText = `${b.bowler ? `${b.bowler} · ` : ""}${res === "4" ? "FOUR" : res === "6" ? "SIX" : (b.is_wicket || res === "W") ? "WICKET" : res === "0" ? "no run" : `${res}`}`;
+                return `
+                  <div class="rw">
+                    <span class="bn">${escapeHTML(b.ball || "—")}</span>
+                    <span class="${rcCls}">${escapeHTML(rcText)}</span>
+                    <span class="rx"><b>${escapeHTML(titleText)}</b><span>${escapeHTML(b.text || "")}</span></span>
+                  </div>`;
+              }).join("")}
+            </div>` : ""}
+        `).join("")
+          : `<div class="card"><div class="cp-empty-card">No ball-by-ball commentary entries available in this filter.</div></div>`}
+        ${hasMore ? `<div class="pills" style="justify-content:center"><button type="button" class="pill" data-action="load-more-overs">Load earlier overs</button></div>` : ""}
+      ` : ""}`;
+  } else if (currentMatchCentreTab === "info") {
+    const selectedTeamName = currentInfoTeamIdx === 0 ? t0Id.displayName : t1Id.displayName;
+    const battingSet = new Map();
+    const bowlingSet = new Map();
+
+    const addObserved = (map, name) => {
+      const clean = String(name || "").trim();
+      const norm = normalizePlayerName(clean);
+      if (clean && norm && !map.has(norm)) map.set(norm, clean);
+    };
+
+    (Array.isArray(detail.batting) ? detail.batting : []).forEach(b => addObserved(battingSet, b?.name));
+    if (mini?.batsmanStriker?.name) addObserved(battingSet, mini.batsmanStriker.name);
+    if (mini?.batsmanNonStriker?.name) addObserved(battingSet, mini.batsmanNonStriker.name);
+
+    (Array.isArray(detail.bowling) ? detail.bowling : []).forEach(bw => addObserved(bowlingSet, bw?.name));
+    if (mini?.bowlerStriker?.name) addObserved(bowlingSet, mini.bowlerStriker.name);
+    if (mini?.bowlerNonStriker?.name) addObserved(bowlingSet, mini.bowlerNonStriker.name);
+
+    const activeCommBalls = activeBallsForInnings;
+    activeCommBalls.forEach(b => {
+      if (b?.batsman) addObserved(battingSet, b.batsman);
+      if (b?.bowler) addObserved(bowlingSet, b.bowler);
+    });
+
+    const inningsBatTeam = mini?.batTeamScoreObj?.teamName || detail.current_score?.team || inningsInfo.leftTeam.fullName || teams[0] || "";
+    const isBattingSelected = normalizeTeamToken(inningsBatTeam) === normalizeTeamToken(selectedTeamName) ||
+      normalizeTeamToken(inningsInfo.leftTeam.short) === normalizeTeamToken(currentInfoTeamIdx === 0 ? t0Id.shortName : t1Id.shortName);
+    const observedPlayers = [...(isBattingSelected ? battingSet.values() : bowlingSet.values())];
+
+    tabContent = `
+      <div class="card" style="margin-top:12px">
+        <div class="ch bordered">Match details</div>
+        <div class="kv f"><span>Match</span><span>${escapeHTML(detail.title || match.title || headerTitle)}</span></div>
+        <div class="kv"><span>Series</span><span>${escapeHTML(extractSeriesLabel(match))}</span></div>
+        ${matchFormat ? `<div class="kv"><span>Format</span><span>${escapeHTML(matchFormat)}</span></div>` : ""}
+        <div class="kv"><span>Local time</span><span>${escapeHTML(localSchedule.combined)}</span></div>
+        ${matchState ? `<div class="kv"><span>State</span><span>${escapeHTML(matchState)}</span></div>` : ""}
+        <div class="kv"><span>Status</span><span>${escapeHTML(mini?.customStatus || mini?.status || detail.status || match.status || kind)}</span></div>
+        ${udrsSummary ? `<div class="kv"><span>DRS reviews</span><span>${escapeHTML(udrsSummary)}</span></div>` : ""}
+        <div class="kv"><span>Venue</span><span>${escapeHTML(detail.venue || "Not provided by live feed")}</span></div>
+      </div>
+      <div class="pills" style="padding-bottom:4px">
+        <button type="button" class="pill ${currentInfoTeamIdx === 0 ? "on" : ""}" data-info-team="0">${escapeHTML(t0Id.displayName)}</button>
+        <button type="button" class="pill ${currentInfoTeamIdx === 1 ? "on" : ""}" data-info-team="1">${escapeHTML(t1Id.displayName)}</button>
+      </div>
+      <div class="card">
+        <div class="ch bordered">Observed players · ${escapeHTML(selectedTeamName)}</div>
+        ${observedPlayers.length
+          ? `<div class="xi">${observedPlayers.map(p => `<span>${escapeHTML(p)}</span>`).join("")}</div>`
+          : `<div class="cp-empty-card">Full Playing XI and officials are not supplied by the current upstream feed.</div>`}
+      </div>`;
+  } else if (currentMatchCentreTab === "history") {
+    const bothFinished = allMatches.filter(m => {
+      if (getMatchKind(m.status, m.title) !== "Completed") return false;
+      const mTeams = (m.teams || []).map(t => resolveTeamIdentity(t, {}).key);
+      return mTeams.includes(t0Id.key) && mTeams.includes(t1Id.key);
+    });
+    const teamDir = getObservedTeamsDirectory();
+    const rec0 = teamDir.find(t => t.key === t0Id.key);
+    const rec1 = teamDir.find(t => t.key === t1Id.key);
+    let h2h0 = 0;
+    let h2h1 = 0;
+    bothFinished.forEach(m => {
+      const res = parseCompletedTitle(m).resultText.toLowerCase();
+      if (res.includes(t0Id.displayName.toLowerCase())) h2h0 += 1;
+      else if (res.includes(t1Id.displayName.toLowerCase())) h2h1 += 1;
+    });
+    const h2hTotal = h2h0 + h2h1;
+    const h2hPct = h2hTotal ? Math.round((h2h0 / h2hTotal) * 100) : 50;
+
+    tabContent = `
+      <div class="card" style="margin-top:12px">
+        <div class="ch bordered">Head to head · feed history</div>
+        <div class="h2">
+          <span>${escapeHTML(t0Id.displayName)}<br><b class="n">${h2h0}</b></span>
+          <span style="text-align:right">${escapeHTML(t1Id.displayName)}<br><b class="n">${h2h1}</b></span>
+        </div>
+        <div class="trk"><i style="width:${h2hPct}%"></i></div>
+      </div>
+      <div class="card">
+        <div class="ch bordered">Team form · recent feed results</div>
+        <div class="fr">
+          <span>${escapeHTML(t0Id.displayName)}</span>
+          <span class="fm">${rec0?.form?.length ? rec0.form.slice(-5).map(r => `<i class="${r}">${r.toUpperCase()}</i>`).join("") : '<span class="o">No recent results</span>'}</span>
+        </div>
+        <div class="fr">
+          <span>${escapeHTML(t1Id.displayName)}</span>
+          <span class="fm">${rec1?.form?.length ? rec1.form.slice(-5).map(r => `<i class="${r}">${r.toUpperCase()}</i>`).join("") : '<span class="o">No recent results</span>'}</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="ch bordered">Previous meetings in feed</div>
+        ${bothFinished.length
+          ? bothFinished.map(m => `
+              <div class="mr" data-open-match="${Number(m.id)}">
+                <b>${escapeHTML(parseCompletedTitle(m).resultText)}</b>
+                <span class="o">${escapeHTML(m.date || "Recent")} · ${escapeHTML(extractSeriesLabel(m))}</span>
+              </div>`).join("")
+          : `<div class="cp-empty-card">No earlier finished meetings between these teams in the current feed.</div>`}
+      </div>`;
+  } else {
+    // Match Centre Points Table
+    const seriesName = extractSeriesLabel(match);
+    const seriesMatches = allMatches.filter(m => extractSeriesLabel(m) === seriesName);
+    const standings = getDerivedSeriesStandings(seriesMatches);
+
+    tabContent = `
+      <button type="button" class="sel" data-action="open-series-picker">
+        <span>${escapeHTML(seriesName)}</span>
+        ${ICONS.chevronDownDark}
+      </button>
+      <div class="card">
+        ${standings.length ? `
+          <table>
+            <tr><th>#</th><th style="text-align:left">Team</th><th>P</th><th>W</th><th>L</th><th>Pts</th></tr>
+            ${standings.map((row, idx) => {
+              const isMatchTeam = row.key === t0Id.key || row.key === t1Id.key;
+              return `
+                <tr class="${idx < 4 ? "q" : ""} ${isMatchTeam ? "hl" : ""}">
+                  <td>${idx + 1}</td>
+                  <td style="text-align:left"><b>${escapeHTML(row.displayName)}</b></td>
+                  <td>${row.played}</td>
+                  <td>${row.won}</td>
+                  <td>${row.lost}</td>
+                  <td><b>${row.pts}</b></td>
+                </tr>`;
+            }).join("")}
+          </table>
+          <div class="sm"><span class="o">Blue marker: top 4 · Highlighted: teams in this match · Derived from finished feed matches</span></div>`
+          : `<div class="cp-empty-card">No standings data available for ${escapeHTML(seriesName)}.</div>`}
+      </div>`;
+  }
+
+  const renderSig = `${key}|${currentMatchCentreTab}|${headerTitle}|${headerSub}|${tabContent}`;
+  return { headerTitle, headerSub, kind, isNotifOn, tabContent, renderSig };
+}
+
+function renderMatchCentreScreen() {
+  const key = String(currentOpenMatchId || "");
+  const built = renderMatchCentreTabContent(key);
+  lastMatchCentreScrollRenderSig = built.renderSig;
+
+  return `
+    <div class="top mc-top">
+      <button type="button" class="ib" data-action="back" aria-label="Back">${ICONS.back}</button>
+      <div class="tt">
+        <button type="button" class="tt-btn" data-action="open-match-switcher">
+          <span id="mcHeaderTitle">${escapeHTML(built.headerTitle)}</span>
+          ${ICONS.chevronDownDark}
+        </button>
+        <span class="o" id="mcHeaderSub">${escapeHTML(built.headerSub)}</span>
+      </div>
+      <button type="button" class="ib ${built.isNotifOn ? "is-active" : ""}" data-action="toggle-match-alert" aria-label="Match alerts">${ICONS.bell}</button>
+      <button type="button" class="ib" data-action="open-match-more" aria-label="More">${ICONS.moreDots}</button>
+    </div>
+    <div class="tabs">
+      <button type="button" class="tab ${currentMatchCentreTab === "info" ? "on" : ""}" data-mc-tab="info">Info</button>
+      <button type="button" class="tab ${currentMatchCentreTab === "live" ? "on" : ""}" data-mc-tab="live">Live</button>
+      <button type="button" class="tab ${currentMatchCentreTab === "commentary" ? "on" : ""}" data-mc-tab="commentary">Commentary</button>
+      <button type="button" class="tab ${currentMatchCentreTab === "scorecard" ? "on" : ""}" data-mc-tab="scorecard">Scorecard</button>
+      <button type="button" class="tab ${currentMatchCentreTab === "history" ? "on" : ""}" data-mc-tab="history">History</button>
+      <button type="button" class="tab ${currentMatchCentreTab === "points" ? "on" : ""}" data-mc-tab="points">Points Table</button>
+    </div>
+    <div class="cp-main-scroll" id="mcTabScroll">${built.tabContent}</div>
+  `;
+}
+
+function patchMatchCentreLiveDOM() {
+  if (currentView !== "matchCentre" || !currentOpenMatchId) return;
+  const scrollEl = document.getElementById("mcTabScroll");
+  if (!scrollEl) {
+    renderApp();
     return;
   }
-  scorecardRenderSignatures.set("miniBatting", battingSignature);
+  const key = String(currentOpenMatchId);
+  const prevKind = currentOpenMatchKind;
+  const built = renderMatchCentreTabContent(key);
+  if (built.renderSig === lastMatchCentreScrollRenderSig) return;
 
-  updateLivePlayerTable(
-    "battingTable",
-    ["Batter", "R", "B", "4s", "6s", "SR"],
-    liveBatters,
-    player => [
-      { name: player.name, dismissal: "not out" },
-      player.runs,
-      player.balls,
-      player.fours,
-      player.sixes,
-      player.strikeRate ?? "—"
-    ],
-    "mc-scorecard-batting-table",
-    (nextRow, prevRow) => {
-      const nextBalls = Number(nextRow[2] ?? -1);
-      const prevBalls = Number(prevRow[2] ?? -1);
-      if (Number.isFinite(nextBalls) && Number.isFinite(prevBalls) && nextBalls !== prevBalls) {
-        return nextBalls >= prevBalls;
-      }
-      return Number(nextRow[1] ?? -1) >= Number(prevRow[1] ?? -1);
-    }
-  );
+  const titleEl = document.getElementById("mcHeaderTitle");
+  const subEl = document.getElementById("mcHeaderSub");
+  if (titleEl && titleEl.textContent !== built.headerTitle) titleEl.textContent = built.headerTitle;
+  if (subEl && subEl.textContent !== built.headerSub) subEl.textContent = built.headerSub;
 
-  const liveBowlers = [
-    mini.bowlerStriker,
-    mini.bowlerNonStriker
-  ].filter(p => p && String(p.name || "").trim());
+  const prevScrollTop = scrollEl.scrollTop;
+  scrollEl.innerHTML = built.tabContent;
+  scrollEl.scrollTop = prevScrollTop;
+  lastMatchCentreScrollRenderSig = built.renderSig;
 
-  updateLivePlayerTable(
-    "bowlingTable",
-    ["Bowler", "O", "R", "W", "Econ"],
-    liveBowlers,
-    player => [
-      player.name, player.overs, player.runs,
-      player.wickets, player.economy
-    ],
-    "mc-bowling-table",
-    (nextRow, prevRow) => {
-      const nextBalls = oversToBallCount(nextRow[1]);
-      const prevBalls = oversToBallCount(prevRow[1]);
-      if (nextBalls >= 0 && prevBalls >= 0 && nextBalls !== prevBalls) {
-        return nextBalls >= prevBalls;
-      }
-      return Number(nextRow[2] ?? -1) >= Number(prevRow[2] ?? -1);
-    }
-  );
-}
-
-async function loadCommentary(matchId) {
-  const targetId = String(matchId);
-  try {
-    const result = await enqueueJsonFetch(
-      `${API}/matches/${encodeURIComponent(matchId)}/commentary`,
-      { priority: "high" }
-    );
-
-    const isStillActiveView = !detailView.hidden || (allOversView && !allOversView.hidden);
-    if (currentCommentaryMatchId !== targetId || currentOpenMatchId !== targetId || !isStillActiveView) {
-      return;
-    }
-
-    const data = result.data || {};
-    matchCommentaryCache.set(targetId, { data, timestamp: Date.now() });
-
-    const rawMini = data.miniscore || null;
-    const rawItems = Array.isArray(data.commentary) ? data.commentary : [];
-    const merged = mergeMatchCommentaryProgression(targetId, rawMini, rawItems);
-    const mini = merged.mini;
-    const commentaryItems = merged.commentaryItems;
-
-    if (currentOpenMatchSnapshot) {
-      currentOpenMatchSnapshot = {
-        ...currentOpenMatchSnapshot,
-        mini,
-        commentaryItems
-      };
-      if (!detailView.hidden) {
-        updateLiveTabUI(currentOpenMatchSnapshot);
-        updateInfoTabSchedule(currentOpenMatchSnapshot.match, currentOpenMatchSnapshot.data, mini);
-
-        const scorecardInningsHost = document.getElementById("mcScorecardInnings");
-        if (scorecardInningsHost) {
-          scorecardInningsHost.innerHTML = renderDetailInningsSummary(
-            currentOpenMatchSnapshot.data,
-            mini,
-            currentOpenMatchSnapshot.match
-          );
-        }
-      }
-      if (isAllOversOpen && allOversView && !allOversView.hidden) {
-        renderAllOversPage();
-      }
-    }
-
-    if (currentOpenMatchKind === "Live" && mini && !detailView.hidden) {
-      syncMiniPlayersToScorecard(mini);
-    }
-    renderScorecardTab();
-
-    const balls = commentaryItems.filter(item => item.type === "ball");
-
-    if (balls.length) {
-      const latest = balls[0];
-      const latestId = latest.delivery_id || `${latest.innings_id}-${latest.ball}-${latest.timestamp}`;
-
-      const isNewDelivery = Boolean(
-        previousDeliveryId && latestId !== previousDeliveryId
-      );
-
-      previousDeliveryId = latestId;
-      renderCommentary(commentaryItems, currentOpenMatchKind === "Live" ? mini : null);
-      if (currentOpenMatchKind === "Live") {
-        updateLiveBallIndicator(latest, isNewDelivery);
-      }
-
-      if (!isNewDelivery) {
-        document.querySelectorAll(".ball-new").forEach(item =>
-          item.classList.remove("ball-new")
-        );
-      }
-    } else {
-      renderCommentary(commentaryItems, currentOpenMatchKind === "Live" ? mini : null);
-    }
-  } catch (error) {
-    if (error?.name === "AbortError" || currentCommentaryMatchId !== targetId) return;
-    console.error("Commentary loading error:", error);
-    const box = document.getElementById("commentaryContent");
-    const scoreBox = document.getElementById("commentaryScore");
-    if (scoreBox) scoreBox.textContent = "";
-    if (box) box.innerHTML =
-      '<p class="commentary-empty">Commentary temporarily unavailable.</p>';
+  if (prevKind !== built.kind) {
+    syncLivePolling();
   }
 }
 
-async function refreshMatchScore(matchId) {
-  const targetId = String(matchId);
-  try {
-    const result = await enqueueJsonFetch(
-      `${API}/matches/${encodeURIComponent(matchId)}/live`,
-      { priority: "high" }
-    );
-    const isStillActiveView = !detailView.hidden || (allOversView && !allOversView.hidden);
-    if (currentOpenMatchId !== targetId || !isStillActiveView) return;
-    const data = result.data;
-    if (!data) return;
+// ===== MORE HUB & SUB-SCREENS =====
+function renderMoreHubScreen() {
+  const profile = getProfileState();
+  return `
+    <div class="tb m">
+      <b>More</b>
+    </div>
+    <div class="cp-main-scroll">
+      <div class="card" style="margin:12px 16px">
+        <div class="li" style="min-height:76px">
+          <span class="more-av b">${escapeHTML(profile.initials)}</span>
+          <span class="ct"><b>${escapeHTML(profile.name)}</b><span class="o">${profile.signedIn ? "Local profile synced on device" : "Sign in locally to customize profile & alerts"}</span></span>
+          <button type="button" class="btn" data-action="open-profile">${profile.signedIn ? "Edit" : "Sign in"}</button>
+        </div>
+      </div>
 
-    matchDetailCache.set(targetId, { data, timestamp: Date.now() });
-    const listMatch = allMatches.find(item => String(item.id) === targetId) || {};
-    const parsedScore = buildInningsScoreData(listMatch || data, data);
-    if (parsedScore && currentOpenMatchKind === "Live") {
-      matchCardScoreCache.set(targetId, parsedScore);
-    }
+      <div class="th">Explore</div>
+      <div class="card">
+        <div class="li is-clickable" data-nav="morePlayers"><span class="ci">${ICONS.playerIcon}</span><span class="ct"><b>Players</b><span class="o">Profiles, live stats, form</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-nav="moreTeams"><span class="ci">${ICONS.teamsIcon}</span><span class="ct"><b>Teams</b><span class="o">International and domestic</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-nav="moreRankings"><span class="ci">${ICONS.rankingsIcon}</span><span class="ct"><b>Rankings</b><span class="o">Men and Women, all formats</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-nav="moreRecords"><span class="ci">${ICONS.navSeries}</span><span class="ct"><b>Records &amp; stats</b><span class="o">Batting and bowling leaders</span></span>${ICONS.chevronRightMuted}</div>
+      </div>
 
-    if (currentOpenMatchSnapshot) {
-      currentOpenMatchSnapshot = {
-        ...currentOpenMatchSnapshot,
-        match: listMatch,
-        data
-      };
-      if (!detailView.hidden) {
-        updateLiveTabUI(currentOpenMatchSnapshot);
+      <div class="th">For you</div>
+      <div class="card">
+        <div class="li is-clickable" data-nav="moreFavourites"><span class="ci">${ICONS.star}</span><span class="ct"><b>Favourites</b><span class="o">Teams, players and series you follow</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-action="open-notifications"><span class="ci">${ICONS.bell}</span><span class="ct"><b>Notifications</b><span class="o">Alerts and inbox</span></span>${ICONS.chevronRightMuted}</div>
+      </div>
+
+      <div class="th">App</div>
+      <div class="card">
+        <div class="li is-clickable" data-nav="moreSettings"><span class="ci">${ICONS.settingsIcon}</span><span class="ct"><b>Settings</b><span class="o">Theme, language, alerts</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-action="open-help"><span class="ci">${ICONS.helpIcon}</span><span class="ct"><b>Help &amp; feedback</b><span class="o">FAQ and data details</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-action="open-about"><span class="ci">${ICONS.infoIcon}</span><span class="ct"><b>About CreasePulse</b><span class="o">Version 1.0 · Live Cricket Scores</span></span>${ICONS.chevronRightMuted}</div>
+      </div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMorePlayersScreen() {
+  const players = getObservedPlayersDirectory().filter(p => {
+    if (playersSearchQuery && !`${p.name} ${p.teamName}`.toLowerCase().includes(playersSearchQuery.toLowerCase())) return false;
+    if (playersRoleChip === "all") return true;
+    const roleLow = p.role.toLowerCase();
+    if (playersRoleChip === "batter") return roleLow.includes("batter");
+    if (playersRoleChip === "bowler") return roleLow.includes("bowler");
+    if (playersRoleChip === "allrounder") return roleLow.includes("all-rounder");
+    return roleLow.includes("keeper");
+  });
+
+  return `
+    ${renderTopBar({ title: "Players", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="srch">
+        ${ICONS.search}
+        <input id="playersSearchInput" type="search" value="${escapeHTML(playersSearchQuery)}" placeholder="Search players" autocomplete="off">
+      </div>
+      <div class="chips" style="padding-top:4px">
+        <button type="button" class="chip ${playersRoleChip === "all" ? "on" : ""}" data-player-role="all">All</button>
+        <button type="button" class="chip ${playersRoleChip === "batter" ? "on" : ""}" data-player-role="batter">Batter</button>
+        <button type="button" class="chip ${playersRoleChip === "bowler" ? "on" : ""}" data-player-role="bowler">Bowler</button>
+        <button type="button" class="chip ${playersRoleChip === "allrounder" ? "on" : ""}" data-player-role="allrounder">All-rounder</button>
+        <button type="button" class="chip ${playersRoleChip === "keeper" ? "on" : ""}" data-player-role="keeper">Keeper</button>
+      </div>
+      <div class="card">
+        ${players.length
+          ? players.map((p, idx) => `
+              <div class="li is-clickable" data-open-player="${escapeHTML(p.key)}">
+                <span class="more-av ${idx % 2 === 1 ? "b" : ""}">${escapeHTML(p.initials)}</span>
+                <span class="ct"><b>${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.teamName)} · ${escapeHTML(p.role)}</span></span>
+                <b class="n">${p.runs ? `${p.runs} runs` : `${p.wickets} wkts`}</b>
+              </div>`).join("")
+          : `<div class="cp-empty-card"><b>No players observed yet</b>Open any live or finished match to load batter and bowler stats from the live feed.</div>`}
+      </div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMorePlayerProfileScreen() {
+  const players = getObservedPlayersDirectory();
+  const p = players.find(item => item.key === selectedPlayerKey) || players[0];
+  if (!p) {
+    return `
+      ${renderTopBar({ title: "Player", backAction: true, showSearch: false })}
+      <div class="cp-main-scroll"><div class="card" style="margin-top:12px"><div class="cp-empty-card">Player profile unavailable. Open a live match first.</div></div></div>
+      ${renderBottomNav("more")}`;
+  }
+
+  const favs = getFavouritesState();
+  const isFollowed = favs.players.includes(p.key);
+  const avg = p.matchIds.size ? (p.runs / p.matchIds.size).toFixed(1) : "—";
+  const sr = p.balls ? ((p.runs / p.balls) * 100).toFixed(1) : "—";
+
+  let tabBody = "";
+  if (playerProfileTab === "overview") {
+    tabBody = `
+      <div class="h"><span>Player info</span><button type="button" class="h-link" data-toggle-fav-player="${escapeHTML(p.key)}">${isFollowed ? "Following" : "+ Follow"}</button></div>
+      <div class="card">
+        <div class="kv"><span>Role</span><span>${escapeHTML(p.role)}</span></div>
+        <div class="kv"><span>Team</span><span>${escapeHTML(p.teamName)}</span></div>
+        <div class="kv"><span>Feed matches</span><span>${p.matchIds.size}</span></div>
+      </div>
+      <div class="h"><span>Recent form</span><span class="o">observed innings</span></div>
+      <div class="card">
+        <div class="li" style="gap:14px">${p.recentScores.length ? p.recentScores.map(s => `<b class="n">${escapeHTML(s)}</b>`).join("") : '<span class="o">No recent innings recorded in cache</span>'}</div>
+      </div>
+      <div class="h"><span>Observed batting</span></div>
+      <div class="seg" style="padding-top:4px">
+        <button type="button" class="sg ${playerProfileFormat === "T20" ? "on" : ""}" data-player-format="T20">T20</button>
+        <button type="button" class="sg ${playerProfileFormat === "ODI" ? "on" : ""}" data-player-format="ODI">ODI</button>
+        <button type="button" class="sg ${playerProfileFormat === "Test" ? "on" : ""}" data-player-format="Test">Test</button>
+      </div>
+      <div class="card">
+        <table>
+          <tr><th>Mat</th><th>Runs</th><th>Avg</th><th>SR</th><th>HS</th></tr>
+          <tr><td>${p.matchIds.size}</td><td><b>${p.runs}</b></td><td>${avg}</td><td>${sr}</td><td>${p.highestScore}</td></tr>
+        </table>
+        <table>
+          <tr><th>Wkts</th><th>Balls</th><th>4s</th><th>6s</th></tr>
+          <tr><td>${p.wickets}</td><td>${p.balls}</td><td>${p.fours}</td><td>${p.sixes}</td></tr>
+        </table>
+      </div>`;
+  } else if (playerProfileTab === "stats") {
+    tabBody = `
+      <div class="card" style="margin-top:12px">
+        <div class="ch bordered">Feed performance summary</div>
+        <div class="kv f"><span>Runs scored</span><span>${p.runs} (${p.balls} balls)</span></div>
+        <div class="kv"><span>Boundaries</span><span>${p.fours} fours · ${p.sixes} sixes</span></div>
+        <div class="kv"><span>Wickets</span><span>${p.wickets}</span></div>
+        <div class="kv"><span>Career history</span><span class="o">Historical career archives are not included in the live match feed.</span></div>
+      </div>`;
+  } else if (playerProfileTab === "matches") {
+    const pMatches = allMatches.filter(m => p.matchIds.has(String(m.id)));
+    tabBody = pMatches.length
+      ? pMatches.map(m => renderStandardMatchCard(m)).join("")
+      : `<div class="card" style="margin-top:12px"><div class="cp-empty-card">No matches linked yet.</div></div>`;
+  } else {
+    const pMatches = allMatches.filter(m => p.matchIds.has(String(m.id)));
+    const stories = buildMatchDigestStories(pMatches);
+    tabBody = stories.length
+      ? stories.map(st => `<div class="card is-clickable" data-open-match="${Number(st.matchId)}"><div class="nw"><div class="nt">${escapeHTML(st.badge)}</div><div><b>${escapeHTML(st.headline)}</b><div class="o" style="margin-top:4px">${escapeHTML(st.tag)}</div></div></div></div>`).join("")
+      : `<div class="card" style="margin-top:12px"><div class="cp-empty-card">No player news available in live feed.</div></div>`;
+  }
+
+  return `
+    ${renderTopBar({ title: "Player", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="hero-banner">
+        <span class="more-av xl b">${escapeHTML(p.initials)}</span>
+        <span>
+          <b>${escapeHTML(p.name)}</b>
+          <span class="o">${escapeHTML(p.teamName)} · ${escapeHTML(p.role)}</span>
+        </span>
+      </div>
+      <div class="tabs">
+        <button type="button" class="tab ${playerProfileTab === "overview" ? "on" : ""}" data-player-tab="overview">Overview</button>
+        <button type="button" class="tab ${playerProfileTab === "stats" ? "on" : ""}" data-player-tab="stats">Stats</button>
+        <button type="button" class="tab ${playerProfileTab === "matches" ? "on" : ""}" data-player-tab="matches">Matches</button>
+        <button type="button" class="tab ${playerProfileTab === "news" ? "on" : ""}" data-player-tab="news">News</button>
+      </div>
+      ${tabBody}
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMoreTeamsScreen() {
+  const favs = getFavouritesState();
+  const teams = getObservedTeamsDirectory().filter(t => {
+    if (teamsSearchQuery && !`${t.displayName} ${t.shortName} ${t.series}`.toLowerCase().includes(teamsSearchQuery.toLowerCase())) return false;
+    if (teamsSegment === "women") return t.isWomen;
+    if (teamsSegment === "international") return t.category === "international" && !t.isWomen;
+    return t.category !== "international" && !t.isWomen;
+  });
+
+  return `
+    ${renderTopBar({ title: "Teams", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="srch">
+        ${ICONS.search}
+        <input id="teamsSearchInput" type="search" value="${escapeHTML(teamsSearchQuery)}" placeholder="Search teams" autocomplete="off">
+      </div>
+      <div class="seg" style="padding-top:4px">
+        <button type="button" class="sg ${teamsSegment === "international" ? "on" : ""}" data-teams-seg="international">International</button>
+        <button type="button" class="sg ${teamsSegment === "domestic" ? "on" : ""}" data-teams-seg="domestic">Domestic</button>
+        <button type="button" class="sg ${teamsSegment === "women" ? "on" : ""}" data-teams-seg="women">Women</button>
+      </div>
+      <div class="card">
+        ${teams.length
+          ? teams.slice(0, 40).map((t, idx) => {
+              const followed = favs.teams.includes(t.key);
+              return `
+                <div class="li is-clickable" data-open-team="${escapeHTML(t.key)}">
+                  ${renderTeamBadgeMarkup(t.displayName, t.detail || {}, { size: "l", blue: idx % 2 === 1 })}
+                  <span class="ct"><b>${escapeHTML(t.displayName)}</b><span class="o">${escapeHTML(t.series)} · ${t.matches.length} ${t.matches.length === 1 ? "match" : "matches"}</span></span>
+                  <button type="button" class="ib" data-toggle-fav-team="${escapeHTML(t.key)}" aria-label="Follow ${escapeHTML(t.displayName)}">${followed ? ICONS.starFilled : ICONS.star}</button>
+                </div>`;
+            }).join("")
+          : `<div class="cp-empty-card">No teams match your search.</div>`}
+      </div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMoreTeamProfileScreen() {
+  const teamDir = getObservedTeamsDirectory();
+  const team = teamDir.find(t => t.key === selectedTeamKey) || teamDir[0];
+  if (!team) {
+    return `
+      ${renderTopBar({ title: "Team", backAction: true, showSearch: false })}
+      <div class="cp-main-scroll"><div class="card" style="margin-top:12px"><div class="cp-empty-card">Team not found.</div></div></div>
+      ${renderBottomNav("more")}`;
+  }
+
+  const favs = getFavouritesState();
+  const followed = favs.teams.includes(team.key);
+  const nextMatch = team.matches.find(m => getMatchKind(m.status, m.title) !== "Completed");
+  const finishedMatches = team.matches.filter(m => getMatchKind(m.status, m.title) === "Completed");
+  const squad = [...team.players.values()];
+
+  let tabBody = "";
+  if (teamProfileTab === "overview") {
+    tabBody = `
+      <div class="h"><span>Team form</span><button type="button" class="h-link" data-toggle-fav-team="${escapeHTML(team.key)}">${followed ? "Following" : "+ Follow"}</button></div>
+      <div class="card">
+        <div class="li">
+          <span class="fmc">
+            ${team.form.length ? team.form.slice(-5).map(r => `<i class="${r}">${r.toUpperCase()}</i>`).join("") : '<span class="o">No recent finished results in live feed</span>'}
+          </span>
+        </div>
+      </div>
+      <div class="h"><span>Next match</span></div>
+      <div class="card">
+        ${nextMatch
+          ? `<div class="li is-clickable" data-open-match="${Number(nextMatch.id)}"><span class="ct"><b>${escapeHTML(nextMatch.title || `${team.displayName} fixture`)}</b><span class="o">${escapeHTML(parseMatchHeaderMeta(nextMatch))} · ${escapeHTML(formatUpcomingTiming(nextMatch).combined)}</span></span>${ICONS.chevronRightMuted}</div>`
+          : `<div class="cp-empty-card">No upcoming fixtures scheduled in current feed.</div>`}
+      </div>
+      <div class="h"><span>Squad</span><button type="button" class="h-link" data-team-tab="squad">Full squad</button></div>
+      <div class="card">
+        ${squad.length
+          ? squad.slice(0, 4).map((p, idx) => `
+              <div class="li is-clickable" data-open-player="${escapeHTML(p.name ? normalizePlayerName(p.name) : "")}">
+                <span class="more-av ${idx % 2 === 1 ? "b" : ""}">${escapeHTML(getInitials(p.name))}</span>
+                <span class="ct"><b>${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.role)}</span></span>
+              </div>`).join("")
+          : `<div class="cp-empty-card">Open a match featuring ${escapeHTML(team.displayName)} to load active players.</div>`}
+      </div>
+      <div class="h"><span>Recent results</span></div>
+      <div class="card">
+        ${finishedMatches.length
+          ? finishedMatches.slice(0, 3).map(m => `
+              <div class="fm is-clickable" data-open-match="${Number(m.id)}">
+                <span class="t">${escapeHTML(team.shortName)}</span>
+                <span class="r">${escapeHTML(parseCompletedTitle(m).resultText)}<span>${escapeHTML(extractSeriesLabel(m))}</span></span>
+              </div>`).join("")
+          : `<div class="cp-empty-card">No recent results in feed.</div>`}
+      </div>`;
+  } else if (teamProfileTab === "squad") {
+    tabBody = `
+      <div class="h"><span>Observed players</span></div>
+      <div class="card">
+        ${squad.length
+          ? squad.map((p, idx) => `<div class="li is-clickable" data-open-player="${escapeHTML(normalizePlayerName(p.name))}"><span class="more-av ${idx % 2 === 1 ? "b" : ""}">${escapeHTML(getInitials(p.name))}</span><span class="ct"><b>${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.role)}</span></span></div>`).join("")
+          : `<div class="cp-empty-card">Full squad rosters are not exposed by the live scores API until a match scorecard is loaded.</div>`}
+      </div>`;
+  } else if (teamProfileTab === "matches") {
+    tabBody = team.matches.length
+      ? team.matches.map(m => renderStandardMatchCard(m)).join("")
+      : `<div class="card" style="margin-top:12px"><div class="cp-empty-card">No active fixtures for ${escapeHTML(team.displayName)} in feed.</div></div>`;
+  } else if (teamProfileTab === "stats") {
+    tabBody = `
+      <div class="card" style="margin-top:12px">
+        <div class="ch bordered">Feed record</div>
+        <div class="kv f"><span>Matches in feed</span><span>${team.matches.length}</span></div>
+        <div class="kv"><span>Wins</span><span>${team.wins}</span></div>
+        <div class="kv"><span>Losses</span><span>${team.losses}</span></div>
+      </div>`;
+  } else {
+    const stories = buildMatchDigestStories(team.matches);
+    tabBody = stories.length
+      ? stories.map(st => `<div class="card is-clickable" data-open-match="${Number(st.matchId)}"><div class="nw"><div class="nt">${escapeHTML(st.badge)}</div><div><b>${escapeHTML(st.headline)}</b><div class="o" style="margin-top:4px">${escapeHTML(st.tag)}</div></div></div></div>`).join("")
+      : `<div class="card" style="margin-top:12px"><div class="cp-empty-card">No team stories in live feed.</div></div>`;
+  }
+
+  return `
+    ${renderTopBar({ title: "Team", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="hero-banner">
+        ${renderTeamBadgeMarkup(team.displayName, team.detail || {}, { size: "xl", blue: true })}
+        <span>
+          <b>${escapeHTML(team.displayName)}</b>
+          <span class="o">${escapeHTML(team.series)} · ${escapeHTML(team.shortName)}</span>
+        </span>
+      </div>
+      <div class="tabs">
+        <button type="button" class="tab ${teamProfileTab === "overview" ? "on" : ""}" data-team-tab="overview">Overview</button>
+        <button type="button" class="tab ${teamProfileTab === "squad" ? "on" : ""}" data-team-tab="squad">Squad</button>
+        <button type="button" class="tab ${teamProfileTab === "matches" ? "on" : ""}" data-team-tab="matches">Matches</button>
+        <button type="button" class="tab ${teamProfileTab === "stats" ? "on" : ""}" data-team-tab="stats">Stats</button>
+        <button type="button" class="tab ${teamProfileTab === "news" ? "on" : ""}" data-team-tab="news">News</button>
+      </div>
+      ${tabBody}
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMoreRankingsScreen() {
+  const intlTeams = getObservedTeamsDirectory().filter(t =>
+    t.category === "international" && (rankingsGender === "women" ? t.isWomen : !t.isWomen)
+  );
+  const players = getObservedPlayersDirectory();
+
+  return `
+    ${renderTopBar({ title: "Rankings", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="seg" style="padding-top:12px">
+        <button type="button" class="sg ${rankingsGender === "men" ? "on" : ""}" data-rank-gender="men">Men</button>
+        <button type="button" class="sg ${rankingsGender === "women" ? "on" : ""}" data-rank-gender="women">Women</button>
+      </div>
+      <div class="chips" style="padding-top:4px">
+        <button type="button" class="chip ${rankingsFormat === "T20I" ? "on" : ""}" data-rank-format="T20I">T20I</button>
+        <button type="button" class="chip ${rankingsFormat === "ODI" ? "on" : ""}" data-rank-format="ODI">ODI</button>
+        <button type="button" class="chip ${rankingsFormat === "Test" ? "on" : ""}" data-rank-format="Test">Test</button>
+      </div>
+      <div class="tabs">
+        <button type="button" class="tab ${rankingsCategory === "teams" ? "on" : ""}" data-rank-cat="teams">Teams</button>
+        <button type="button" class="tab ${rankingsCategory === "batters" ? "on" : ""}" data-rank-cat="batters">Batters</button>
+        <button type="button" class="tab ${rankingsCategory === "bowlers" ? "on" : ""}" data-rank-cat="bowlers">Bowlers</button>
+        <button type="button" class="tab ${rankingsCategory === "allrounders" ? "on" : ""}" data-rank-cat="allrounders">All-rounders</button>
+      </div>
+      <div class="card" style="margin-top:12px">
+        ${rankingsCategory === "teams" ? `
+          <table>
+            <tr><th>Team</th><th>Feed Mat</th><th>Wins</th></tr>
+            ${intlTeams.slice(0, 10).map((t, idx) => `
+              <tr class="is-clickable" data-open-team="${escapeHTML(t.key)}">
+                <td>${idx + 1} &nbsp; ${renderTeamBadgeMarkup(t.displayName, t.detail || {}, { size: "sm", blue: idx % 2 === 1, extraClass: "inline-badge" })} <b>${escapeHTML(t.displayName)}</b></td>
+                <td>${t.matches.length}</td>
+                <td><b>${t.wins}</b></td>
+              </tr>`).join("")}
+          </table>`
+          : players.length ? `
+            <table>
+              <tr><th>Player</th><th>Mat</th><th>${rankingsCategory === "bowlers" ? "Wkts" : "Runs"}</th></tr>
+              ${players.slice(0, 10).map((p, idx) => `
+                <tr class="is-clickable" data-open-player="${escapeHTML(p.key)}">
+                  <td>${idx + 1} &nbsp; <b>${escapeHTML(p.name)}</b> <span class="o">${escapeHTML(p.teamShort)}</span></td>
+                  <td>${p.matchIds.size}</td>
+                  <td><b>${rankingsCategory === "bowlers" ? p.wickets : p.runs}</b></td>
+                </tr>`).join("")}
+            </table>`
+          : `<div class="cp-empty-card">Open live matches to observe player performance.</div>`}
+      </div>
+      <div class="o" style="padding:4px 20px">Official ICC rating points are not provided by the live scores API; showing live-feed activity instead of synthetic ratings.</div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMoreRecordsScreen() {
+  const players = getObservedPlayersDirectory();
+  const highBat = players.slice().sort((a, b) => b.highestScore - a.highestScore).slice(0, 4);
+  const topRuns = players.slice().sort((a, b) => b.runs - a.runs).slice(0, 4);
+  const topWkts = players.slice().sort((a, b) => b.wickets - a.wickets).slice(0, 4);
+
+  return `
+    ${renderTopBar({ title: "Records & stats", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="chips" style="padding-top:12px">
+        <button type="button" class="chip ${recordsCategory === "batting" ? "on" : ""}" data-rec-cat="batting">Batting</button>
+        <button type="button" class="chip ${recordsCategory === "bowling" ? "on" : ""}" data-rec-cat="bowling">Bowling</button>
+        <button type="button" class="chip ${recordsCategory === "team" ? "on" : ""}" data-rec-cat="team">Team</button>
+      </div>
+      <div class="seg" style="padding-top:4px">
+        <button type="button" class="sg ${recordsFormat === "T20" ? "on" : ""}" data-rec-format="T20">T20</button>
+        <button type="button" class="sg ${recordsFormat === "ODI" ? "on" : ""}" data-rec-format="ODI">ODI</button>
+        <button type="button" class="sg ${recordsFormat === "Test" ? "on" : ""}" data-rec-format="Test">Test</button>
+      </div>
+      ${players.length ? `
+        <div class="card">
+          <div class="ch bordered">${recordsCategory === "bowling" ? "Most wickets (live feed)" : "Highest observed scores"}</div>
+          ${(recordsCategory === "bowling" ? topWkts : highBat).map((p, idx) => `
+            <div class="li is-clickable" style="min-height:48px" data-open-player="${escapeHTML(p.key)}">
+              <span class="n" style="width:16px">${idx + 1}</span>
+              <span class="ct"><b style="font-size:13px">${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.teamName)}</span></span>
+              <b class="n">${recordsCategory === "bowling" ? p.wickets : p.highestScore}</b>
+            </div>`).join("")}
+        </div>
+        <div class="card">
+          <div class="ch bordered">Most runs in loaded matches</div>
+          ${topRuns.map((p, idx) => `
+            <div class="li is-clickable" style="min-height:48px" data-open-player="${escapeHTML(p.key)}">
+              <span class="n" style="width:16px">${idx + 1}</span>
+              <span class="ct"><b style="font-size:13px">${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.teamName)}</span></span>
+              <b class="n">${p.runs}</b>
+            </div>`).join("")}
+        </div>`
+        : `<div class="card"><div class="cp-empty-card"><b>No live scorecard stats loaded yet</b>Open a match to collect real batting &amp; bowling leaders from the live feed.</div></div>`}
+      <div class="o" style="padding:4px 20px">All-time historical records are unavailable from the current live API; showing verified leaders from loaded feed scorecards.</div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMoreFavouritesScreen() {
+  const favs = getFavouritesState();
+  const teamDir = getObservedTeamsDirectory();
+  const playerDir = getObservedPlayersDirectory();
+  const seriesGroups = getSeriesGroups(allMatches);
+
+  let bodyHtml = "";
+  if (favouritesTab === "teams") {
+    const followedTeams = teamDir.filter(t => favs.teams.includes(t.key));
+    const suggested = teamDir.filter(t => !favs.teams.includes(t.key)).slice(0, 6);
+    bodyHtml = `
+      <div class="h"><span>Following</span><span class="o">${followedTeams.length}</span></div>
+      <div class="card">
+        ${followedTeams.length
+          ? followedTeams.map((t, idx) => `
+              <div class="li">
+                ${renderTeamBadgeMarkup(t.displayName, t.detail || {}, { size: "l", blue: idx % 2 === 1 })}
+                <span class="ct is-clickable" data-open-team="${escapeHTML(t.key)}"><b>${escapeHTML(t.displayName)}</b><span class="o">Live alerts on</span></span>
+                <button type="button" class="btn g" data-toggle-fav-team="${escapeHTML(t.key)}">Following</button>
+              </div>`).join("")
+          : `<div class="cp-empty-card">No followed teams yet. Follow a team below to personalize For You.</div>`}
+      </div>
+      <div class="h"><span>Suggested for you</span></div>
+      <div class="card">
+        ${suggested.map((t, idx) => `
+          <div class="li">
+            ${renderTeamBadgeMarkup(t.displayName, t.detail || {}, { size: "l", blue: idx % 2 === 1 })}
+            <span class="ct is-clickable" data-open-team="${escapeHTML(t.key)}"><b>${escapeHTML(t.displayName)}</b><span class="o">${escapeHTML(t.series)}</span></span>
+            <button type="button" class="btn" data-toggle-fav-team="${escapeHTML(t.key)}">Follow</button>
+          </div>`).join("")}
+      </div>`;
+  } else if (favouritesTab === "players") {
+    const followed = playerDir.filter(p => favs.players.includes(p.key));
+    const suggested = playerDir.filter(p => !favs.players.includes(p.key)).slice(0, 6);
+    bodyHtml = `
+      <div class="h"><span>Following</span><span class="o">${followed.length}</span></div>
+      <div class="card">
+        ${followed.length
+          ? followed.map((p, idx) => `<div class="li"><span class="more-av ${idx % 2 === 1 ? "b" : ""}">${escapeHTML(p.initials)}</span><span class="ct is-clickable" data-open-player="${escapeHTML(p.key)}"><b>${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.teamName)}</span></span><button type="button" class="btn g" data-toggle-fav-player="${escapeHTML(p.key)}">Following</button></div>`).join("")
+          : `<div class="cp-empty-card">No followed players yet.</div>`}
+      </div>
+      ${suggested.length ? `
+        <div class="h"><span>Suggested players</span></div>
+        <div class="card">
+          ${suggested.map((p, idx) => `<div class="li"><span class="more-av ${idx % 2 === 1 ? "b" : ""}">${escapeHTML(p.initials)}</span><span class="ct is-clickable" data-open-player="${escapeHTML(p.key)}"><b>${escapeHTML(p.name)}</b><span class="o">${escapeHTML(p.teamName)}</span></span><button type="button" class="btn" data-toggle-fav-player="${escapeHTML(p.key)}">Follow</button></div>`).join("")}
+        </div>` : ""}`;
+  } else {
+    const followed = seriesGroups.filter(g => favs.series.includes(g.label));
+    const suggested = seriesGroups.filter(g => !favs.series.includes(g.label)).slice(0, 6);
+    bodyHtml = `
+      <div class="h"><span>Following</span><span class="o">${followed.length}</span></div>
+      <div class="card">
+        ${followed.length
+          ? followed.map(g => `<div class="li"><span class="ct"><b>${escapeHTML(g.label)}</b><span class="o">${g.matches.length} matches</span></span><button type="button" class="btn g" data-toggle-fav-series="${escapeHTML(g.label)}">Following</button></div>`).join("")
+          : `<div class="cp-empty-card">No followed series yet.</div>`}
+      </div>
+      <div class="h"><span>Suggested series</span></div>
+      <div class="card">
+        ${suggested.map(g => `<div class="li"><span class="ct"><b>${escapeHTML(g.label)}</b><span class="o">${g.matches.length} matches</span></span><button type="button" class="btn" data-toggle-fav-series="${escapeHTML(g.label)}">Follow</button></div>`).join("")}
+      </div>`;
+  }
+
+  return `
+    ${renderTopBar({ title: "Favourites", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="tabs">
+        <button type="button" class="tab ${favouritesTab === "teams" ? "on" : ""}" data-fav-tab="teams">Teams</button>
+        <button type="button" class="tab ${favouritesTab === "players" ? "on" : ""}" data-fav-tab="players">Players</button>
+        <button type="button" class="tab ${favouritesTab === "series" ? "on" : ""}" data-fav-tab="series">Series</button>
+      </div>
+      ${bodyHtml}
+      <div class="o" style="padding:4px 20px">Followed teams appear first in For You and send local match alerts.</div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+function renderMoreSettingsScreen() {
+  const settings = getSettingsState();
+  return `
+    ${renderTopBar({ title: "Settings", backAction: true, showSearch: false })}
+    <div class="cp-main-scroll">
+      <div class="th">Appearance</div>
+      <div class="card">
+        <div class="li" style="display:block;padding:12px"><b>Theme</b></div>
+        <div class="seg" style="padding:0 12px 12px">
+          <button type="button" class="sg ${settings.theme === "system" ? "on" : ""}" data-set-theme="system">System</button>
+          <button type="button" class="sg ${settings.theme === "light" ? "on" : ""}" data-set-theme="light">Light</button>
+          <button type="button" class="sg ${settings.theme === "dark" ? "on" : ""}" data-set-theme="dark">Dark</button>
+        </div>
+      </div>
+
+      <div class="th">Language</div>
+      <div class="card">
+        <div class="li is-clickable" data-set-lang="en"><span class="ct"><b>English</b></span>${settings.language === "en" ? '<span style="color:var(--cp-blue);font-weight:700">Selected</span>' : ""}</div>
+        <div class="li is-clickable" data-set-lang="hi"><span class="ct"><b>हिन्दी</b></span>${settings.language === "hi" ? '<span style="color:var(--cp-blue);font-weight:700">Selected</span>' : ""}</div>
+        <div class="li is-clickable" data-set-lang="gu"><span class="ct"><b>ગુજરાતી</b></span>${settings.language === "gu" ? '<span style="color:var(--cp-blue);font-weight:700">Selected</span>' : ""}</div>
+      </div>
+
+      <div class="th">Notifications</div>
+      <div class="card">
+        <div class="li"><span class="ct"><b>Live score alerts</b><span class="o">Score updates for followed teams</span></span><label class="sw"><input type="checkbox" data-setting-toggle="notifyLiveScores" ${settings.notifyLiveScores ? "checked" : ""} aria-label="Live score alerts"><i></i></label></div>
+        <div class="li"><span class="ct"><b>Match start</b><span class="o">15 minutes before the toss</span></span><label class="sw"><input type="checkbox" data-setting-toggle="notifyMatchStart" ${settings.notifyMatchStart ? "checked" : ""} aria-label="Match start"><i></i></label></div>
+        <div class="li"><span class="ct"><b>Wickets &amp; milestones</b><span class="o">Fifties, hundreds and wickets</span></span><label class="sw"><input type="checkbox" data-setting-toggle="notifyMilestones" ${settings.notifyMilestones ? "checked" : ""} aria-label="Wickets &amp; milestones"><i></i></label></div>
+        <div class="li"><span class="ct"><b>News</b><span class="o">Breaking cricket stories</span></span><label class="sw"><input type="checkbox" data-setting-toggle="notifyNews" ${settings.notifyNews ? "checked" : ""} aria-label="News"><i></i></label></div>
+      </div>
+    </div>
+    ${renderBottomNav("more")}
+  `;
+}
+
+// ===== MODALS =====
+function renderModal() {
+  if (!activeModal) {
+    modalRoot.innerHTML = "";
+    return;
+  }
+
+  let title = "";
+  let body = "";
+
+  if (activeModal === "notifications") {
+    title = "Notifications";
+    const liveMatches = allMatches.filter(m => getMatchKind(m.status, m.title) === "Live");
+    const favs = getFavouritesState();
+    const followedLive = liveMatches.filter(m => isMatchFollowed(m, favs));
+    const display = followedLive.length ? followedLive : liveMatches.slice(0, 5);
+    body = `
+      <div class="card">
+        ${display.length
+          ? display.map(m => `
+              <div class="li is-clickable" data-open-match="${Number(m.id)}">
+                <span class="live">LIVE</span>
+                <span class="ct"><b>${escapeHTML(m.title || "Live match")}</b><span class="o">${escapeHTML(m.status || "In progress")}</span></span>
+                ${ICONS.chevronRightMuted}
+              </div>`).join("")
+          : `<div class="cp-empty-card">No active match alerts right now.</div>`}
+      </div>`;
+  } else if (activeModal === "profile") {
+    title = "Profile";
+    const profile = getProfileState();
+    body = `
+      <div style="padding:0 16px">
+        <div class="o" style="margin-bottom:8px">Customize your local CreasePulse initials &amp; display name.</div>
+        <div class="srch" style="margin:0 0 12px">
+          <input id="profileNameInput" type="text" value="${escapeHTML(profile.signedIn ? profile.name : "")}" placeholder="Enter your name (e.g. Aarav Verma)">
+        </div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn" style="flex:1" data-action="save-profile">Save profile</button>
+          ${profile.signedIn ? `<button type="button" class="btn g" data-action="sign-out-profile">Sign out</button>` : ""}
+        </div>
+      </div>`;
+  } else if (activeModal === "matchSwitcher") {
+    title = "Switch match";
+    const list = allMatches.slice(0, 15);
+    body = `
+      <div class="card">
+        ${list.map(m => `
+          <div class="li is-clickable" data-open-match="${Number(m.id)}">
+            ${getMatchKind(m.status, m.title) === "Live" ? '<span class="live">LIVE</span>' : `<span class="o">${escapeHTML(getMatchKind(m.status, m.title))}</span>`}
+            <span class="ct"><b>${escapeHTML(m.title || "Match")}</b><span class="o">${escapeHTML(extractSeriesLabel(m))}</span></span>
+            ${ICONS.chevronRightMuted}
+          </div>`).join("")}
+      </div>`;
+  } else if (activeModal === "seriesPicker") {
+    title = "Select series";
+    const groups = getSeriesGroups(allMatches);
+    body = `
+      <div class="card">
+        ${groups.map(g => `
+          <div class="li is-clickable" data-select-series="${escapeHTML(g.label)}">
+            <span class="ct"><b>${escapeHTML(g.label)}</b><span class="o">${g.matches.length} matches${g.liveCount ? ` · ${g.liveCount} live` : ""}</span></span>
+            ${g.label === selectedSeriesName ? '<span style="color:var(--cp-blue);font-weight:700">Active</span>' : ICONS.chevronRightMuted}
+          </div>`).join("")}
+      </div>`;
+  } else if (activeModal === "matchMore") {
+    title = "Match actions";
+    body = `
+      <div class="card">
+        <div class="li is-clickable" data-action="refresh-current-match"><span class="ct"><b>Refresh live match data</b><span class="o">Fetch latest score and commentary</span></span>${ICONS.chevronRightMuted}</div>
+        <div class="li is-clickable" data-action="jump-match-series"><span class="ct"><b>View series hub</b><span class="o">Matches, teams and standings</span></span>${ICONS.chevronRightMuted}</div>
+      </div>`;
+  } else if (activeModal === "help") {
+    title = "Help & feedback";
+    body = `
+      <div class="card">
+        <div class="kv f"><span>Live data</span><span>Scores, active batters, bowlers, and ball-by-ball commentary sync every 2 seconds inside Match Centre.</span></div>
+        <div class="kv"><span>Favourites</span><span>Followed teams, players, and series are saved in your browser storage.</span></div>
+      </div>`;
+  } else if (activeModal === "about") {
+    title = "About CreasePulse";
+    body = `
+      <div class="card">
+        <div class="kv f"><span>Version</span><span>1.0</span></div>
+        <div class="kv"><span>Coverage</span><span>Live international, domestic, and league fixtures via backend cricket API.</span></div>
+      </div>`;
+  }
+
+  modalRoot.innerHTML = `
+    <div class="cp-modal-backdrop" data-action="close-modal">
+      <div class="cp-modal-sheet" role="dialog" aria-modal="true" aria-label="${escapeHTML(title)}">
+        <div class="cp-modal-head">
+          <span>${escapeHTML(title)}</span>
+          <button type="button" class="ib" data-action="close-modal" aria-label="Close">${ICONS.closeX}</button>
+        </div>
+        <div class="cp-modal-body">${body}</div>
+      </div>
+    </div>`;
+}
+
+// ===== MAIN RENDER & NAVIGATION =====
+function renderApp() {
+  let html = "";
+  if (currentView === "home") html = renderHomeScreen();
+  else if (currentView === "matches") html = renderMatchesScreen();
+  else if (currentView === "series") html = renderSeriesScreen();
+  else if (currentView === "news") html = renderNewsScreen();
+  else if (currentView === "matchCentre") html = renderMatchCentreScreen();
+  else if (currentView === "more") html = renderMoreHubScreen();
+  else if (currentView === "morePlayers") html = renderMorePlayersScreen();
+  else if (currentView === "morePlayerProfile") html = renderMorePlayerProfileScreen();
+  else if (currentView === "moreTeams") html = renderMoreTeamsScreen();
+  else if (currentView === "moreTeamProfile") html = renderMoreTeamProfileScreen();
+  else if (currentView === "moreRankings") html = renderMoreRankingsScreen();
+  else if (currentView === "moreRecords") html = renderMoreRecordsScreen();
+  else if (currentView === "moreFavourites") html = renderMoreFavouritesScreen();
+  else if (currentView === "moreSettings") html = renderMoreSettingsScreen();
+
+  // Preserve search focus if user is typing
+  const activeId = document.activeElement?.id || "";
+  const selStart = document.activeElement?.selectionStart ?? null;
+
+  appRoot.innerHTML = html;
+  renderModal();
+
+  if (activeId) {
+    const refocus = document.getElementById(activeId);
+    if (refocus && typeof refocus.focus === "function") {
+      refocus.focus();
+      if (selStart !== null && typeof refocus.setSelectionRange === "function") {
+        try { refocus.setSelectionRange(selStart, selStart); } catch {}
       }
-      if (isAllOversOpen && allOversView && !allOversView.hidden) {
-        renderAllOversPage();
-      }
     }
-
-    const battingBox = document.getElementById("battingTable");
-    const bowlingBox = document.getElementById("bowlingTable");
-    const scorecardInningsHost = document.getElementById("mcScorecardInnings");
-    const infoStatus = document.getElementById("mcInfoStatus");
-
-    if (infoStatus && data.status) {
-      infoStatus.textContent = data.status;
-    }
-
-    if (scorecardInningsHost) {
-      scorecardInningsHost.innerHTML = renderDetailInningsSummary(
-        data,
-        currentOpenMatchSnapshot?.mini || null,
-        listMatch
-      );
-    }
-
-    const batting = Array.isArray(data.batting) ? data.batting : [];
-    const bowling = Array.isArray(data.bowling) ? data.bowling : [];
-
-    if (battingBox) {
-      battingBox.innerHTML = renderTable(
-        ["Batter", "R", "B", "4s", "6s", "SR"],
-        batting.map(player => [
-          { name: player.name, dismissal: player.dismissal || "" },
-          player.runs,
-          player.balls,
-          player.fours,
-          player.sixes,
-          player.sr ?? "—"
-        ]),
-        "mc-scorecard-batting-table"
-      );
-    }
-
-    if (bowlingBox) {
-      bowlingBox.innerHTML = renderTable(
-        ["Bowler", "O", "R", "W", "Econ"],
-        bowling.map(player => [
-          player.name, player.overs, player.runs,
-          player.wickets, player.econ
-        ]),
-        "mc-bowling-table"
-      );
-    }
-
-    if (currentOpenMatchKind === "Live" && currentOpenMatchSnapshot?.mini && !detailView.hidden) {
-      syncMiniPlayersToScorecard(currentOpenMatchSnapshot.mini);
-    }
-    renderScorecardTab();
-  } catch (error) {
-    if (error?.name === "AbortError") return;
-    console.error("Live score refresh error:", error);
   }
 }
 
-function startCommentaryUpdates(matchId, shouldPoll = true) {
-  clearInterval(commentaryTimer);
-  clearInterval(scoreRefreshTimer);
-  commentaryTimer = null;
-  scoreRefreshTimer = null;
-  previousDeliveryId = null;
-  currentCommentaryMatchId = String(matchId);
+function navigateTo(view, { pushHistory = true } = {}) {
+  if (pushHistory && currentView !== view) {
+    viewHistory.push({
+      view: currentView,
+      matchId: currentOpenMatchId,
+      teamKey: selectedTeamKey,
+      playerKey: selectedPlayerKey
+    });
+    if (viewHistory.length > 25) viewHistory.shift();
+  }
+  currentView = view;
+  activeModal = null;
+  if (["home", "matches", "series", "news", "more"].includes(view)) {
+    topSearchOpen = false;
+  }
+  window.scrollTo(0, 0);
+  renderApp();
+  syncLivePolling();
+}
 
-  loadCommentary(matchId);
+function goBack() {
+  const prev = viewHistory.pop();
+  if (prev) {
+    currentView = prev.view;
+    currentOpenMatchId = prev.matchId;
+    selectedTeamKey = prev.teamKey;
+    selectedPlayerKey = prev.playerKey;
+  } else {
+    currentView = "home";
+  }
+  activeModal = null;
+  window.scrollTo(0, 0);
+  renderApp();
+  syncLivePolling();
+}
 
-  if (shouldPoll) {
-    commentaryTimer = setInterval(() => {
-      const isStillActiveView = !detailView.hidden || (allOversView && !allOversView.hidden);
-      if (currentCommentaryMatchId === String(matchId) && isStillActiveView) {
-        loadCommentary(matchId);
+function openMatch(matchId) {
+  if (!matchId) return;
+  const key = String(matchId);
+  const match = allMatches.find(m => String(m.id) === key);
+  const kind = match ? getMatchKind(match.status, match.title) : "Live";
+
+  if (currentView !== "matchCentre" || currentOpenMatchId !== key) {
+    viewHistory.push({
+      view: currentView,
+      matchId: currentOpenMatchId,
+      teamKey: selectedTeamKey,
+      playerKey: selectedPlayerKey
+    });
+  }
+  currentOpenMatchId = key;
+  currentOpenMatchKind = kind;
+  currentMatchCentreTab = "live";
+  currentScorecardInningsIdx = -1;
+  currentInfoTeamIdx = 0;
+  commentaryFilter = "all";
+  commentaryVisibleOversLimit = 6;
+  livePollTickCount = 0;
+  lastMatchCentreScrollRenderSig = "";
+  activeModal = null;
+  currentView = "matchCentre";
+  window.scrollTo(0, 0);
+  renderApp();
+  fetchMatchCentreData(key, { forceFresh: true });
+  syncLivePolling();
+}
+
+function syncLivePolling() {
+  if (livePollTimer) {
+    clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
+  if (currentView !== "matchCentre" || !currentOpenMatchId) return;
+
+  if (currentOpenMatchKind === "Live") {
+    livePollTimer = setInterval(() => {
+      if (!document.hidden && currentView === "matchCentre" && currentOpenMatchId) {
+        const pollCommentaryOnly =
+          livePollTickCount % 2 === 1 &&
+          (currentMatchCentreTab === "live" || currentMatchCentreTab === "commentary");
+        livePollTickCount += 1;
+        fetchMatchCentreData(currentOpenMatchId, {
+          forceFresh: true,
+          commentaryOnly: pollCommentaryOnly,
+          background: true
+        });
       }
-    }, 5000);
-
-    scoreRefreshTimer = setInterval(() => {
-      const isStillActiveView = !detailView.hidden || (allOversView && !allOversView.hidden);
-      if (currentOpenMatchId === String(matchId) && isStillActiveView) {
-        refreshMatchScore(matchId);
+    }, LIVE_POLL_INTERVAL_MS);
+  } else if (currentOpenMatchKind === "Upcoming") {
+    livePollTimer = setInterval(() => {
+      if (!document.hidden && currentView === "matchCentre" && currentOpenMatchId) {
+        fetchMatchCentreData(currentOpenMatchId, { forceFresh: true, background: true });
       }
     }, 15000);
   }
 }
 
-function stopCommentaryUpdates() {
-  clearInterval(commentaryTimer);
-  clearInterval(scoreRefreshTimer);
-  commentaryTimer = null;
-  scoreRefreshTimer = null;
-  currentCommentaryMatchId = null;
-  lastLiveEventDeliveryId = null;
-  lastLiveRibbonScrollKey = null;
-}
+// ===== EVENT DELEGATION =====
+document.addEventListener("click", event => {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
 
-// Main app navigation
-function navigateToPage(page, options = {}) {
-  const { preserveFilter = false } = options;
-  const allowedPages = ["home", "matches", "series", "rankings", "teams", "points", "channels"];
-  const targetPage = allowedPages.includes(page) ? page : "home";
-  stopCommentaryUpdates();
-  isAllOversOpen = false;
-  allOversSelectedInningsId = null;
-  currentOpenMatchId = null;
-  currentOpenMatchSnapshot = null;
-  activeMatchRequestToken += 1;
-  detailView.hidden = true;
-  if (allOversView) allOversView.hidden = true;
-  document.body.classList.remove("is-match-centre");
-  currentPage = targetPage;
-
-  if (mobileSubnav) {
-    mobileSubnav.hidden = targetPage === "matches";
+  // Toggle favourite buttons (prevent card/row navigation beneath)
+  const favTeamBtn = target.closest("[data-toggle-fav-team]");
+  if (favTeamBtn) {
+    event.stopPropagation();
+    const tKey = favTeamBtn.dataset.toggleFavTeam;
+    const favs = getFavouritesState();
+    const idx = favs.teams.indexOf(tKey);
+    if (idx >= 0) favs.teams.splice(idx, 1);
+    else favs.teams.push(tKey);
+    saveFavouritesState(favs);
+    renderApp();
+    return;
   }
 
-  document.querySelectorAll(".nav-item, .desktop-nav-link, .mobile-subnav-link").forEach(button => {
-    const isActive = button.dataset.page === targetPage;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-current", isActive ? "page" : "false");
-  });
+  const favPlayerBtn = target.closest("[data-toggle-fav-player]");
+  if (favPlayerBtn) {
+    event.stopPropagation();
+    const pKey = favPlayerBtn.dataset.toggleFavPlayer;
+    const favs = getFavouritesState();
+    const idx = favs.players.indexOf(pKey);
+    if (idx >= 0) favs.players.splice(idx, 1);
+    else favs.players.push(pKey);
+    saveFavouritesState(favs);
+    renderApp();
+    return;
+  }
 
-  homeView.hidden = targetPage !== "home";
-  matchesView.hidden = targetPage !== "matches";
-  if (seriesView) seriesView.hidden = targetPage !== "series";
-  if (rankingsView) rankingsView.hidden = targetPage !== "rankings";
-  if (teamsView) teamsView.hidden = targetPage !== "teams";
-  if (pointsView) pointsView.hidden = targetPage !== "points";
-  if (channelsView) channelsView.hidden = targetPage !== "channels";
+  const favSeriesBtn = target.closest("[data-toggle-fav-series]");
+  if (favSeriesBtn) {
+    event.stopPropagation();
+    const sName = favSeriesBtn.dataset.toggleFavSeries;
+    const favs = getFavouritesState();
+    const idx = favs.series.indexOf(sName);
+    if (idx >= 0) favs.series.splice(idx, 1);
+    else favs.series.push(sName);
+    saveFavouritesState(favs);
+    renderApp();
+    return;
+  }
 
-  if (targetPage === "matches") {
-    if (!preserveFilter) {
-      activeFilter = "Live";
+  // Modal close backdrop
+  if (target.dataset?.action === "close-modal" || target.closest("[data-action='close-modal']") && !target.closest(".cp-modal-sheet")) {
+    activeModal = null;
+    renderModal();
+    return;
+  }
+  const closeBtn = target.closest("button[data-action='close-modal']");
+  if (closeBtn) {
+    activeModal = null;
+    renderModal();
+    return;
+  }
+
+  const actionEl = target.closest("[data-action]");
+  if (actionEl) {
+    const action = actionEl.dataset.action;
+    if (action === "back") { goBack(); return; }
+    if (action === "toggle-top-search") {
+      topSearchOpen = !topSearchOpen;
+      if (!topSearchOpen) topSearchQuery = "";
+      renderApp();
+      if (topSearchOpen) document.getElementById("cpTopSearchInput")?.focus();
+      return;
     }
-    updateMatchTabsUI(activeFilter);
+    if (action === "clear-top-search") {
+      topSearchQuery = "";
+      renderApp();
+      document.getElementById("cpTopSearchInput")?.focus();
+      return;
+    }
+    if (action === "open-notifications") {
+      writeJsonStorage(STORAGE_KEYS.ALERTS_READ, { readAt: Date.now() });
+      activeModal = "notifications";
+      renderApp();
+      return;
+    }
+    if (action === "open-profile") { activeModal = "profile"; renderModal(); return; }
+    if (action === "save-profile") {
+      const val = document.getElementById("profileNameInput")?.value?.trim() || "";
+      saveProfileState({ signedIn: Boolean(val), name: val });
+      activeModal = null;
+      renderApp();
+      return;
+    }
+    if (action === "sign-out-profile") {
+      saveProfileState({ signedIn: false, name: "" });
+      activeModal = null;
+      renderApp();
+      return;
+    }
+    if (action === "open-match-switcher") { activeModal = "matchSwitcher"; renderModal(); return; }
+    if (action === "open-series-picker") { activeModal = "seriesPicker"; renderModal(); return; }
+    if (action === "open-match-more") { activeModal = "matchMore"; renderModal(); return; }
+    if (action === "open-help") { activeModal = "help"; renderModal(); return; }
+    if (action === "open-about") { activeModal = "about"; renderModal(); return; }
+    if (action === "retry-matches") { fetchAllMatches(); return; }
+    if (action === "refresh-current-match") {
+      activeModal = null;
+      if (currentOpenMatchId) fetchMatchCentreData(currentOpenMatchId, { forceFresh: true });
+      return;
+    }
+    if (action === "jump-match-series") {
+      const m = allMatches.find(item => String(item.id) === String(currentOpenMatchId));
+      if (m) selectedSeriesName = extractSeriesLabel(m);
+      activeModal = null;
+      seriesTab = "overview";
+      navigateTo("series");
+      return;
+    }
+    if (action === "toggle-match-alert") {
+      const key = String(currentOpenMatchId || "");
+      const favs = getFavouritesState();
+      const idx = favs.matches.indexOf(key);
+      if (idx >= 0) favs.matches.splice(idx, 1);
+      else favs.matches.push(key);
+      saveFavouritesState(favs);
+      renderApp();
+      return;
+    }
+    if (action === "load-more-overs") {
+      commentaryVisibleOversLimit += 6;
+      renderApp();
+      return;
+    }
   }
 
-  renderActiveListView();
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
+  // Primary & Subview Navigation
+  const navEl = target.closest("[data-nav]");
+  if (navEl) {
+    const dest = navEl.dataset.nav;
+    const isRoot = ["home", "matches", "series", "news", "more"].includes(dest);
+    navigateTo(dest, { pushHistory: !isRoot });
+    return;
+  }
 
-document.querySelectorAll("[data-page]").forEach(button => {
-  button.addEventListener("click", () => {
-    navigateToPage(button.dataset.page);
-  });
+  // Jump from Home to Matches tab
+  const jumpMatches = target.closest("[data-jump-matches]");
+  if (jumpMatches) {
+    matchesTab = jumpMatches.dataset.jumpMatches || "live";
+    navigateTo("matches", { pushHistory: false });
+    return;
+  }
+
+  // Tab switches
+  const homeTabBtn = target.closest("[data-home-tab]");
+  if (homeTabBtn) { homeTab = homeTabBtn.dataset.homeTab; renderApp(); return; }
+
+  const matchesTabBtn = target.closest("[data-matches-tab]");
+  if (matchesTabBtn) { matchesTab = matchesTabBtn.dataset.matchesTab; renderApp(); return; }
+
+  const seriesTabBtn = target.closest("[data-series-tab]");
+  if (seriesTabBtn) { seriesTab = seriesTabBtn.dataset.seriesTab; renderApp(); return; }
+
+  const seriesSelectBtn = target.closest("[data-select-series]");
+  if (seriesSelectBtn) {
+    selectedSeriesName = seriesSelectBtn.dataset.selectSeries;
+    activeModal = null;
+    renderApp();
+    return;
+  }
+
+  const seriesMatchFilterBtn = target.closest("[data-series-match-filter]");
+  if (seriesMatchFilterBtn) { seriesMatchesFilter = seriesMatchFilterBtn.dataset.seriesMatchFilter; renderApp(); return; }
+
+  const seriesStatsBtn = target.closest("[data-series-stats-mode]");
+  if (seriesStatsBtn) { seriesStatsMode = seriesStatsBtn.dataset.seriesStatsMode; renderApp(); return; }
+
+  const newsChipBtn = target.closest("[data-news-chip]");
+  if (newsChipBtn) { newsChip = newsChipBtn.dataset.newsChip; renderApp(); return; }
+
+  const toggleSeriesGroupBtn = target.closest("[data-toggle-series]");
+  if (toggleSeriesGroupBtn) {
+    const key = toggleSeriesGroupBtn.dataset.toggleSeries;
+    if (collapsedSeriesGroups.has(key)) collapsedSeriesGroups.delete(key);
+    else collapsedSeriesGroups.add(key);
+    renderApp();
+    return;
+  }
+
+  // Match Centre Tabs & Controls
+  const mcTabBtn = target.closest("[data-mc-tab]");
+  if (mcTabBtn) {
+    currentMatchCentreTab = mcTabBtn.dataset.mcTab;
+    lastMatchCentreScrollRenderSig = "";
+    renderApp();
+    return;
+  }
+
+  const scInnBtn = target.closest("[data-sc-innings]");
+  if (scInnBtn) { currentScorecardInningsIdx = Number(scInnBtn.dataset.scInnings || 0); renderApp(); return; }
+
+  const infoTeamBtn = target.closest("[data-info-team]");
+  if (infoTeamBtn) { currentInfoTeamIdx = Number(infoTeamBtn.dataset.infoTeam || 0); renderApp(); return; }
+
+  const commFilterBtn = target.closest("[data-comm-filter]");
+  if (commFilterBtn) { commentaryFilter = commFilterBtn.dataset.commFilter; renderApp(); return; }
+
+  const voteBtn = target.closest("[data-vote-team]");
+  if (voteBtn && currentOpenMatchId) {
+    const idx = Number(voteBtn.dataset.voteTeam || 0);
+    const match = allMatches.find(m => String(m.id) === String(currentOpenMatchId)) || {};
+    const teams = Array.isArray(match.teams) ? match.teams : [];
+    const details = Array.isArray(match.team_details) ? match.team_details : [];
+    const id = resolveTeamIdentity(teams[idx] || details[idx]?.name || `Team ${idx + 1}`, details[idx] || {});
+    saveLocalMatchVote(currentOpenMatchId, { teamKey: id.key, shortName: id.shortName, fullName: id.displayName });
+    renderApp();
+    return;
+  }
+
+  // More Subviews Controls
+  const playerRoleBtn = target.closest("[data-player-role]");
+  if (playerRoleBtn) { playersRoleChip = playerRoleBtn.dataset.playerRole; renderApp(); return; }
+
+  const playerTabBtn = target.closest("[data-player-tab]");
+  if (playerTabBtn) { playerProfileTab = playerTabBtn.dataset.playerTab; renderApp(); return; }
+
+  const playerFormatBtn = target.closest("[data-player-format]");
+  if (playerFormatBtn) { playerProfileFormat = playerFormatBtn.dataset.playerFormat; renderApp(); return; }
+
+  const teamsSegBtn = target.closest("[data-teams-seg]");
+  if (teamsSegBtn) { teamsSegment = teamsSegBtn.dataset.teamsSeg; renderApp(); return; }
+
+  const teamTabBtn = target.closest("[data-team-tab]");
+  if (teamTabBtn) { teamProfileTab = teamTabBtn.dataset.teamTab; renderApp(); return; }
+
+  const rankGenderBtn = target.closest("[data-rank-gender]");
+  if (rankGenderBtn) { rankingsGender = rankGenderBtn.dataset.rankGender; renderApp(); return; }
+
+  const rankFormatBtn = target.closest("[data-rank-format]");
+  if (rankFormatBtn) { rankingsFormat = rankFormatBtn.dataset.rankFormat; renderApp(); return; }
+
+  const rankCatBtn = target.closest("[data-rank-cat]");
+  if (rankCatBtn) { rankingsCategory = rankCatBtn.dataset.rankCat; renderApp(); return; }
+
+  const recCatBtn = target.closest("[data-rec-cat]");
+  if (recCatBtn) { recordsCategory = recCatBtn.dataset.recCat; renderApp(); return; }
+
+  const recFormatBtn = target.closest("[data-rec-format]");
+  if (recFormatBtn) { recordsFormat = recFormatBtn.dataset.recFormat; renderApp(); return; }
+
+  const favTabBtn = target.closest("[data-fav-tab]");
+  if (favTabBtn) { favouritesTab = favTabBtn.dataset.favTab; renderApp(); return; }
+
+  const themeBtn = target.closest("[data-set-theme]");
+  if (themeBtn) {
+    const s = getSettingsState();
+    s.theme = themeBtn.dataset.setTheme;
+    saveSettingsState(s);
+    renderApp();
+    return;
+  }
+
+  const langBtn = target.closest("[data-set-lang]");
+  if (langBtn) {
+    const s = getSettingsState();
+    s.language = langBtn.dataset.setLang;
+    saveSettingsState(s);
+    renderApp();
+    return;
+  }
+
+  // Open Match / Team / Player
+  const openMatchEl = target.closest("[data-open-match]");
+  if (openMatchEl) {
+    openMatch(openMatchEl.dataset.openMatch);
+    return;
+  }
+
+  const openTeamEl = target.closest("[data-open-team]");
+  if (openTeamEl) {
+    selectedTeamKey = openTeamEl.dataset.openTeam;
+    teamProfileTab = "overview";
+    navigateTo("moreTeamProfile");
+    return;
+  }
+
+  const openPlayerEl = target.closest("[data-open-player]");
+  if (openPlayerEl && openPlayerEl.dataset.openPlayer) {
+    selectedPlayerKey = openPlayerEl.dataset.openPlayer;
+    playerProfileTab = "overview";
+    navigateTo("morePlayerProfile");
+    return;
+  }
 });
 
-// Open Home dashboard by default when the app starts.
-navigateToPage("home");
+document.addEventListener("input", event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  if (input.id === "cpTopSearchInput") {
+    topSearchQuery = input.value;
+    renderApp();
+  } else if (input.id === "playersSearchInput") {
+    playersSearchQuery = input.value;
+    renderApp();
+  } else if (input.id === "teamsSearchInput") {
+    teamsSearchQuery = input.value;
+    renderApp();
+  }
+});
+
+document.addEventListener("change", event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  const key = input.dataset.settingToggle;
+  if (key) {
+    const s = getSettingsState();
+    s[key] = Boolean(input.checked);
+    saveSettingsState(s);
+    renderApp();
+  }
+});
+
+// ===== INITIALIZATION =====
+applyThemePreference(getSettingsState().theme);
+renderApp();
+fetchAllMatches();
+
+listRefreshTimer = setInterval(() => {
+  if (!document.hidden && currentView !== "matchCentre") {
+    fetchAllMatches({ silent: true });
+  }
+}, 30000);
