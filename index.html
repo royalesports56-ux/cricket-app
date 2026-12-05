@@ -1,190 +1,22 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#3b1d7a">
-  <meta name="description" content="Live cricket scores, match schedules, TV-style scoreboards and ball-by-ball commentary">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="CreasePulse — Live cricket scores, match centre, series standings, and ball-by-ball commentary.">
+  <meta property="og:title" content="CreasePulse — Live Cricket Scores &amp; Match Centre">
+  <meta property="og:description" content="Live cricket scores, match centre, series coverage, and ball-by-ball commentary.">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap">
   <link rel="stylesheet" href="styles.css">
-  <title>Cricket — Live Scores &amp; Match Centre</title>
-  <meta property="og:image" content="https://bolt.new/static/og_default.png">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://bolt.new/static/og_default.png">
+  <title>CreasePulse — Live Cricket Scores &amp; Match Centre</title>
 </head>
 <body>
-  <header class="app-header">
-    <a class="brand" href="#" id="homeLink" aria-label="Cricket Home">
-      <span class="brand-mark" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-          <path d="M7 6.5v12.5M12 6.5v12.5M17 6.5v12.5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
-          <path d="M6.5 5.5h4.5M13 5.5h4.5" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
-        </svg>
-      </span>
-      <span class="brand-name">CRICKET</span>
-    </a>
-
-    <nav class="desktop-nav" aria-label="Primary navigation">
-      <button class="desktop-nav-link active" data-page="home" type="button">Home</button>
-      <button class="desktop-nav-link" data-page="matches" type="button">Matches</button>
-      <button class="desktop-nav-link" data-page="series" type="button">Series</button>
-      <button class="desktop-nav-link" data-page="rankings" type="button">Rankings</button>
-      <button class="desktop-nav-link" data-page="teams" type="button">Teams</button>
-      <button class="desktop-nav-link" data-page="points" type="button">Points Table</button>
-      <button class="desktop-nav-link" data-page="channels" type="button">Channels</button>
-    </nav>
-
-    <div class="header-actions">
-      <button class="icon-button" id="searchButton" type="button" aria-label="Search matches" aria-expanded="false" aria-controls="searchPanel">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7"></circle>
-          <path d="M20 20L16.2 16.2"></path>
-        </svg>
-      </button>
-    </div>
-  </header>
-
-  <nav class="mobile-subnav" id="mobileSubnav" aria-label="Quick sections">
-    <button class="mobile-subnav-link" data-page="rankings" type="button">Rankings</button>
-    <button class="mobile-subnav-link" data-page="teams" type="button">Teams</button>
-    <button class="mobile-subnav-link" data-page="points" type="button">Points Table</button>
-  </nav>
-
-  <section class="search-panel" id="searchPanel" hidden>
-    <label for="matchSearchInput" class="sr-only">Search teams, series or matches</label>
-    <div class="search-input-wrap">
-      <svg class="search-field-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="7"></circle>
-        <path d="M20 20L16.2 16.2"></path>
-      </svg>
-      <input id="matchSearchInput" type="search" placeholder="Search teams, series or matches" autocomplete="off">
-    </div>
-    <button type="button" id="clearSearchButton">Clear</button>
-  </section>
-
-  <main class="app-main">
-    <!-- HOME / DASHBOARD SCREEN -->
-    <section id="homeView" class="page-view">
-      <div id="homeDashboard">
-        <div class="home-featured-skeleton loading-skeleton" aria-hidden="true"></div>
-      </div>
-    </section>
-
-    <!-- MATCHES / SCHEDULE SCREEN -->
-    <section id="matchesView" class="page-view" hidden>
-      <section class="quick-links match-tabs" aria-label="Match categories">
-        <span class="tab-indicator" aria-hidden="true"></span>
-        <button class="quick-link active" data-filter="Live" type="button">Live</button>
-        <button class="quick-link" data-filter="Upcoming" type="button">Upcoming</button>
-        <button class="quick-link" data-filter="Completed" type="button">Finished</button>
-      </section>
-
-      <section class="featured-section">
-        <div class="section-heading matches-section-heading">
-          <div class="matches-heading-title">
-            <h2>Matches &amp; Schedule</h2>
-            <span id="matchCount" class="count-label">Loading</span>
-          </div>
-          <button id="refreshButton" class="refresh-button" type="button" aria-label="Refresh matches">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-              <polyline points="21 3 21 9 15 9"></polyline>
-            </svg>
-          </button>
-        </div>
-
-        <div id="matches" class="match-list">
-          <div class="loading-skeleton" aria-hidden="true"></div>
-          <div class="loading-skeleton" aria-hidden="true"></div>
-        </div>
-      </section>
-    </section>
-
-    <!-- MATCH CENTRE SCREEN -->
-    <section id="detailView" class="page-view" hidden>
-      <button class="back-button" id="backButton" type="button">← Back</button>
-      <div id="matchDetails"></div>
-    </section>
-
-    <!-- ALL OVERS (OVER-BY-OVER) SCREEN -->
-    <section id="allOversView" class="page-view" hidden></section>
-
-    <!-- SERIES / TOURNAMENTS SCREEN -->
-    <section id="seriesView" class="page-view" hidden>
-      <div class="page-heading">
-        <h1>Series &amp; Tournaments</h1>
-        <p>Active competitions, bilateral fixtures and match groups from the live schedule.</p>
-      </div>
-      <div id="seriesContent"></div>
-    </section>
-
-    <!-- RANKINGS SCREEN -->
-    <section id="rankingsView" class="page-view" hidden>
-      <div class="page-heading">
-        <h1>Rankings</h1>
-        <p>Official player standings across Test, ODI and T20 cricket.</p>
-      </div>
-      <div id="rankingsContent"></div>
-    </section>
-
-    <!-- TEAMS & SQUADS SCREEN -->
-    <section id="teamsView" class="page-view" hidden>
-      <div class="page-heading">
-        <h1>Teams &amp; Squads</h1>
-        <p>Teams from the live feed with squad rosters and playing XI sections.</p>
-      </div>
-      <div id="teamsContent"></div>
-    </section>
-
-    <!-- DEDICATED POINTS TABLE SCREEN -->
-    <section id="pointsView" class="page-view" hidden>
-      <div class="page-heading">
-        <h1>Points Table</h1>
-        <p>Tournament standings, match records and net run rate.</p>
-      </div>
-      <div id="pointsContent"></div>
-    </section>
-
-    <!-- CHANNELS SCREEN -->
-    <section id="channelsView" class="page-view" hidden>
-      <div class="page-heading">
-        <h1>Channels</h1>
-        <p>Explore cricket channels and coverage.</p>
-      </div>
-      <div id="channelsContent"></div>
-    </section>
-  </main>
-
-  <nav class="bottom-nav" aria-label="Main navigation">
-    <button class="nav-item active" data-page="home" type="button">
-      <span class="nav-icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
-      </span>
-      <span>Home</span>
-    </button>
-    <button class="nav-item" data-page="matches" type="button">
-      <span class="nav-icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M9 15h6"/></svg>
-      </span>
-      <span>Matches</span>
-    </button>
-    <button class="nav-item" data-page="series" type="button">
-      <span class="nav-icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
-      </span>
-      <span>Series</span>
-    </button>
-    <button class="nav-item" data-page="channels" type="button">
-      <span class="nav-icon" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="m17 2-5 5-5-5"/></svg>
-      </span>
-      <span>Channels</span>
-    </button>
-  </nav>
-
+  <div id="app" class="s" role="application" aria-label="CreasePulse Cricket"></div>
+  <div id="modalRoot"></div>
   <script src="app.js"></script>
 </body>
 </html>
