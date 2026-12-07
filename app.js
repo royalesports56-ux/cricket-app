@@ -1253,6 +1253,21 @@ function normalizeCommentaryBall(item) {
     events.includes("wicket") ||
     /,\s*(?:out\b|bowled\b|lbw\b|caught\b|stumped\b|run\s*out\b|hit\s*wicket\b)|THATS\s+OUT/i.test(text);
 
+  const isWideOutcome =
+    events.includes("wide") || /,\s*wide\b/i.test(text);
+  const isNoBallOutcome =
+    events.includes("noball") ||
+    events.includes("no_ball") ||
+    /,\s*no[- ]ball\b|\bno[- ]ball\s+called\b/i.test(text);
+
+  if (!isTrueWicket && isWideOutcome) {
+    result = "WD";
+    deliveryType = "wide";
+  } else if (!isTrueWicket && isNoBallOutcome) {
+    result = "NB";
+    deliveryType = "no-ball";
+  }
+
   if (result === "W" && !isTrueWicket) {
     if (events.includes("four") || /,\s*FOUR\b/i.test(text)) result = "4";
     else if (events.includes("six") || /,\s*SIX\b/i.test(text)) result = "6";
@@ -1273,6 +1288,9 @@ function normalizeCommentaryBall(item) {
     ...item,
     result,
     delivery_type: deliveryType || item.delivery_type,
+    is_legal_delivery: (isWideOutcome || isNoBallOutcome)
+      ? false
+      : item.is_legal_delivery,
     is_wicket: isTrueWicket
   };
 }
@@ -1680,7 +1698,7 @@ function groupBallsIntoOvers(balls = [], scoreOvBalls = -1) {
 
   const sorted = [...groups.values()].sort((a, b) => a.overIdx - b.overIdx);
   const expectedFromScore = scoreOvBalls > 0
-    ? (scoreOvBalls % 6 === 0 ? scoreOvBalls / 6 : Math.floor(scoreOvBalls / 6) + 1)
+    ? Math.floor(scoreOvBalls / 6) + 1
     : 0;
   const latestBallOver = sorted.length ? sorted[sorted.length - 1].displayOverNumber : 0;
   const currentOverNumber = Math.max(expectedFromScore, latestBallOver);
@@ -3212,10 +3230,24 @@ function renderMatchCentreTabContent(key) {
     // Over ribbon (commentary overs with recentOvsStats fallback)
     const scoreOvBalls = oversToBallCount(inningsInfo.leftTeam.overs);
     const groupedOvers = groupBallsIntoOvers(activeBalls, scoreOvBalls);
-    const curGroup = groupedOvers.currentOverGroup;
-    const prevGroup = groupedOvers.allOversGroups.length >= 2
-      ? groupedOvers.allOversGroups[groupedOvers.allOversGroups.length - 2]
-      : null;
+    const curGroup = groupedOvers.currentOverGroup || (
+      groupedOvers.currentOverNumber > 0
+        ? {
+            displayOverNumber: groupedOvers.currentOverNumber,
+            deliveries: [],
+            legalBallCount: 0,
+            totalRuns: 0,
+            isCurrent: true,
+            isComplete: false
+          }
+        : null
+    );
+    const curGroupIndex = groupedOvers.allOversGroups.findIndex(
+      group => group.displayOverNumber === groupedOvers.currentOverNumber
+    );
+    const prevGroup = curGroupIndex >= 0
+      ? (groupedOvers.allOversGroups[curGroupIndex - 1] || null)
+      : (groupedOvers.allOversGroups[groupedOvers.allOversGroups.length - 1] || null);
     const recentSegments = (!curGroup && !prevGroup) ? parseRecentOvsStats(mini?.recentOvsStats) : [];
 
     const renderBallToken = rawVal => {
@@ -3226,6 +3258,7 @@ function renderMatchCentreTabContent(key) {
       else if (res === "4") cls = "d f";
       else if (res === "6") cls = "d s";
       else if (res === "W" || res.startsWith("W+")) cls = "d w";
+      else if (res.startsWith("WD") || res.startsWith("NB")) cls = "d e";
       else if (/^[123]$/.test(res)) cls = "d r";
       return `<span class="${cls}">${escapeHTML(txt)}</span>`;
     };

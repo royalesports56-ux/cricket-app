@@ -956,6 +956,15 @@ tr.hl td {
   color: #fff;
 }
 
+.d.e {
+  background: var(--cp-blue-soft);
+  border-color: var(--cp-blue);
+  color: var(--cp-blue);
+  font-size: 10px;
+  border-radius: 9px;
+  width: 32px;
+}
+
 .sep {
   width: 1px;
   height: 28px;
