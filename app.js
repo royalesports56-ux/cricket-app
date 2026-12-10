@@ -1,7 +1,7 @@
 // CreasePulse Application — Live Cricket Scores, Series, Match Centre & Discovery
 // Wicketly Android uses the hosted Express API proxy.
 const API_BASE = window.Capacitor?.isNativePlatform?.()
-  ? "https://cricket-app-qjuw.onrender.com"
+  ? "https://cricket-api-worker.royalesports56.workers.dev"
   : "";
 
 const appRoot = document.getElementById("app");

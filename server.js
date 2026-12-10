@@ -38,7 +38,7 @@ const DEFAULT_APP_PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
 const ENV_PORT = Number(process.env.PORT);
 const INITIAL_PORT =
   Number.isFinite(ENV_PORT) && ENV_PORT > 0 ? ENV_PORT : DEFAULT_APP_PORT;
-const UPSTREAM_API = 'https://cricket-api-jma4.onrender.com';
+const UPSTREAM_API = 'https://cricket-api-worker.royalesports56.workers.dev';
 const UPSTREAM_TIMEOUT_MS = 28000;
 const MAX_UPSTREAM_ATTEMPTS = 2;
 const CACHE_MAX_ENTRIES = 100;
