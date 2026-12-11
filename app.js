@@ -1,8 +1,6 @@
 // CreasePulse Application — Live Cricket Scores, Series, Match Centre & Discovery
 // Wicketly Android uses the hosted Express API proxy.
-const API_BASE = window.Capacitor?.isNativePlatform?.()
-  ? "https://cricket-api-worker.royalesports56.workers.dev"
-  : "";
+const API_BASE = "https://cricket-api-worker.royalesports56.workers.dev";
 
 const appRoot = document.getElementById("app");
 const modalRoot = document.getElementById("modalRoot");
@@ -72,6 +70,7 @@ const matchCardScoreCache = new Map();
 const matchCardScoreLoading = new Set();
 const matchDetailCache = new Map();
 const matchCommentaryCache = new Map();
+const commentaryRevealState = new Map();
 const matchLiveProgressionCache = new Map();
 const matchAuthoritativeStore = new Map();
 const completedCardCache = new Map();
@@ -1636,6 +1635,78 @@ function mergeMatchCommentaryProgression(matchId, incomingMini = null, incomingC
   };
 }
 
+function compareCommentaryBallOrder(a, b) {
+  const innA = Number(a?.innings_id || 1);
+  const innB = Number(b?.innings_id || 1);
+  if (innA !== innB) return innA - innB;
+  const ca = parseBallCoordinate(a?.ball);
+  const cb = parseBallCoordinate(b?.ball);
+  if (ca.valid && cb.valid && ca.overIdx !== cb.overIdx) return ca.overIdx - cb.overIdx;
+  const tsA = Number(a?.timestamp || 0);
+  const tsB = Number(b?.timestamp || 0);
+  if (tsA && tsB && tsA !== tsB) return tsA - tsB;
+  if (ca.valid && cb.valid && ca.ballPart !== cb.ballPart) return ca.ballPart - cb.ballPart;
+  return Number(a?._seq || 0) - Number(b?._seq || 0);
+}
+
+function queueNewCommentaryBalls(matchId, commentaryItems = []) {
+  const key = String(matchId);
+  const allBalls = (Array.isArray(commentaryItems) ? commentaryItems : [])
+    .filter(item => item && item.type === "ball");
+  let state = commentaryRevealState.get(key);
+
+  if (!state) {
+    const initialBalls = [...allBalls].sort((a, b) => compareCommentaryBallOrder(b, a));
+    state = {
+      visibleBalls: initialBalls,
+      visibleKeys: new Set(initialBalls.map(getCommentaryBallKey)),
+      queuedKeys: new Set(),
+      queue: [],
+      timer: null
+    };
+    commentaryRevealState.set(key, state);
+    return;
+  }
+
+  const incoming = allBalls
+    .filter(item => {
+      const k = getCommentaryBallKey(item);
+      return k && !state.visibleKeys.has(k) && !state.queuedKeys.has(k);
+    })
+    .sort(compareCommentaryBallOrder);
+
+  incoming.forEach(item => {
+    const k = getCommentaryBallKey(item);
+    state.queuedKeys.add(k);
+    state.queue.push(item);
+  });
+
+  if (state.queue.length && !state.timer) {
+    const revealNext = () => {
+      state.timer = null;
+      const next = state.queue.shift();
+      if (!next) return;
+      const k = getCommentaryBallKey(next);
+      state.queuedKeys.delete(k);
+
+      if (!state.visibleKeys.has(k)) {
+        state.visibleKeys.add(k);
+        state.visibleBalls.push(next);
+        state.visibleBalls.sort((a, b) => compareCommentaryBallOrder(b, a));
+
+        if (currentView === "matchCentre" &&
+            String(currentOpenMatchId) === key &&
+            currentMatchCentreTab === "commentary") {
+          patchMatchCentreLiveDOM();
+        }
+      }
+
+      if (state.queue.length) state.timer = setTimeout(revealNext, 700);
+    };
+
+    state.timer = setTimeout(revealNext, 700);
+  }
+}
 function getActiveInningsBalls(commentaryItems = [], mini = null, explicitInningsId = null, matchId = null) {
   const targetInnings = Number(explicitInningsId || mini?.inningsId || 0);
   const storedMap = matchId
@@ -2194,6 +2265,7 @@ async function fetchMatchCentreData(matchId, { forceFresh = false, commentaryOnl
         fetchedAt: Date.now(),
         data: { ...cData, miniscore: merged.mini, commentary: merged.commentaryItems }
       });
+      queueNewCommentaryBalls(key, merged.commentaryItems);
 
       const newRank = getMiniProgressionRank(merged.mini);
       if (commentaryOnly && newRank && (newRank.inningsId !== prevMiniInn || newRank.effectiveBalls !== prevMiniBalls)) {
@@ -3547,7 +3619,10 @@ function renderMatchCentreTabContent(key) {
         </div>` : ""}`;
   } else if (currentMatchCentreTab === "commentary") {
     const allCommItems = Array.isArray(comm.commentary) ? comm.commentary : [];
-    const balls = allCommItems.filter(item => item && item.type === "ball");
+    const revealState = commentaryRevealState.get(String(key));
+    const balls = revealState
+      ? revealState.visibleBalls
+      : allCommItems.filter(item => item && item.type === "ball");
     const infoItems = allCommItems.filter(item => item && item.type === "info" && String(item.text || "").trim());
 
     const filteredBalls = balls.filter(item => {
