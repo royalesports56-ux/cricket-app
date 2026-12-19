@@ -1,0 +1,9 @@
+{
+  "name": "wicketly-admin-control-center",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone frontend prototype for the Wicketly Cricket Live Score Admin Control Center.",
+  "scripts": {
+    "check": "node --check data.js && node --check api-client.js && node --check charts.js && node --check views.js && node --check app.js"
+  }
+}

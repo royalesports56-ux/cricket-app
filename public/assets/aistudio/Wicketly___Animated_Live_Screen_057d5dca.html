@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Wicketly – Live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&display=swap">
+<style>
+/* Map these --wp-* tokens to your Wicketly tokens. Layout values are taken from the reference screenshot (1 px = 1 dp at 360 wide). */
+:root{color-scheme:light;--wp-ink:#202124;--wp-mu:#5F6368;--wp-bg:#EEF2F8;--wp-surface:#fff;--wp-line:#D3DAE5;--wp-accent:#2F6FD6;--wp-green:#159B72;--wp-blue:#176BFF;--wp-red:#E54855;--wp-amber:#E8830C;--wp-ball:#E54855;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}html{background:var(--wp-bg)}body{margin:0;background:var(--wp-bg);color:var(--wp-ink);font-family:Ubuntu,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:14px}
+.app{max-width:430px;margin:0 auto}
+
+/* ===== App-owned regions (your existing code fills these; values shown are only layout placeholders) ===== */
+.tabs{display:flex;gap:7px;padding:0 12px 0 14px;height:34px;background:linear-gradient(90deg,#0E0E10 0%,#161617 72%,#2A191C 100%);overflow-x:auto;scrollbar-width:none}
+.tab{position:relative;flex:none;display:flex;align-items:center;padding:0 8px;color:#C9CCD2;font-size:13px;font-weight:500}
+.tab.on{color:#fff;font-weight:700}
+.tab.on:after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--wp-accent)}
+.live{display:flow-root;background:var(--wp-surface);border-radius:0 0 22px 22px;padding-bottom:31px}
+.row{display:flex;justify-content:space-between;align-items:center;height:31px;margin:22px 16px 0}
+.tm{display:flex;align-items:center;min-width:0}
+.lg{width:27px;height:27px;border-radius:50%;overflow:hidden;flex:none;margin-right:7px;box-shadow:0 0 0 1px rgba(0,0,0,.12)}
+.lg svg{display:block;width:100%;height:100%}
+.tm b{font-size:14px;font-weight:700;margin-right:8px;white-space:nowrap}
+.pp{height:17px;line-height:17px;padding:0 8px;border-radius:6px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.2);color:#2F6FBD;font-size:11px;font-weight:500}
+.sc{white-space:nowrap;font-variant-numeric:tabular-nums}
+.sc b{color:#E8372D;font-size:20px;font-weight:700}
+.sc span{color:var(--wp-mu);font-size:12px;margin-left:4px}
+.pills{display:flex;gap:11px;padding:6px 18px 0}
+.pill{height:23px;line-height:23px;padding:0 7px;border-radius:12px;background:#DFE4EA;color:var(--wp-mu);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pill b{color:var(--wp-ink);font-weight:500}.pill.t{margin-left:auto}
+.req{position:relative;margin:-13px 9px 0;height:26px;line-height:24px;border:1px solid #C9CED6;border-radius:14px;background:#fff;text-align:center;color:var(--wp-amber);font-size:14px;font-weight:500;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+
+/* ===== Wicketly pitch component ===== */
+.wp{position:relative;overflow:hidden;aspect-ratio:1080/385;background:var(--wp-surface)}
+.wp svg{display:block;width:100%;height:100%}
+.wp-fx{position:absolute;inset:0;opacity:0;pointer-events:none}
+.wp-bip,.wp-res{position:absolute;left:0;right:0;top:45.8%;transform:translateY(-50%);text-align:center;opacity:0}
+.wp-bip{display:flex;gap:10px;align-items:center;justify-content:center;font-weight:700;font-size:26px;letter-spacing:.08em}
+.wp-bip i{width:10px;height:10px;border-radius:50%;background:var(--wp-red);animation:wpb 1s infinite}
+@keyframes wpb{50%{opacity:.25}}
+.wp-res{font-size:60px;font-weight:700;line-height:1;color:var(--wp-ink)}
+.wp-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (prefers-reduced-motion:reduce){.wp-bip i{animation:none}}
+.wp-rm .wp-bip i{animation:none}
+
+/* ===== Sections below the animation (clone of the reference screenshot; values are layout placeholders) ===== */
+.cd{background:#fff;border-radius:12px;box-shadow:0 1px 4px rgba(30,50,90,.1);margin:0 12px 20px;overflow:hidden;font-variant-numeric:tabular-nums}
+.sec{margin:30px 12px 14px;font-size:16px;font-weight:700}
+.ov{display:flex;align-items:center;height:40px;margin:6px 12px 0;padding-right:10px;background:#fff;border-radius:12px;box-shadow:0 1px 4px rgba(30,50,90,.1);overflow:hidden;white-space:nowrap}
+.ov .prev{width:22px;height:22px;border-radius:50%;background:#DCE3EC;flex:none;margin-left:-18px}
+.ov .dv{width:1px;height:34px;background:#DDE3EA;margin:0 6px 0 4px;flex:none}
+.ov .lb{color:#666;font-size:13px;margin-right:6px}
+.ball{width:21px;height:21px;border-radius:50%;background:#DCE3EC;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;margin-right:3px;flex:none}
+.ball.g{background:#16B26E;color:#fff}.ball.e{background:#EEF3F9;border:1px solid #DDE3EA;color:#B6BFCC;font-size:10px}
+.ov .eq{margin:0 6px 0 2px;font-size:15px;font-weight:500}
+.ov .lk{margin-left:auto;display:flex;align-items:center;height:34px;padding-left:8px;border-left:1px solid #DDE3EA;color:var(--wp-accent);font-size:13px;font-weight:500}
+.wt{display:flex;justify-content:space-between;align-items:center;padding:14px 12px 0;font-weight:500;font-size:14px}
+.wt span{display:flex;align-items:center;gap:6px}
+.tl{width:21px;height:21px;border-radius:50%;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.wb{display:flex;gap:1.5px;margin:12px 11px 0;height:9px}.wb i{display:block;border-radius:5px}
+.bx{display:flex;gap:10px;margin:22px 8px 0}
+.bx>*{flex:1;height:30px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:15px;font-weight:400}
+.bx .sel{border:1.5px solid #202124;font-weight:500}.bx .no{background:#F8CFCB}.bx .yes{background:#C9DDBF}
+.sp{height:1px;background:#E8EDF3;margin-top:14px}
+.or{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:8px 8px;padding:16px 12px 18px}
+.or h3{margin:6px 0 0;font-size:15px;font-weight:600;white-space:nowrap}
+.or small{display:block;margin-top:12px;color:#5F6670;font-size:11px;white-space:nowrap}
+.or .r{text-align:right;margin-left:auto}.or .pl{display:flex;gap:5px;justify-content:flex-end}
+.or .pl span{height:28px;line-height:28px;padding:0 8px;border-radius:12px;font-size:13px;white-space:nowrap}
+.or .no{background:#F8CFCB}.or .yes{background:#C9DDBF}
+.or .go{display:block;margin-top:12px;color:#F28B1D;font-size:11.5px;white-space:nowrap}
+.hd,.tr{display:grid;grid-template-columns:1fr 34px 34px 34px 34px 44px;align-items:center;text-align:center}
+.hd{height:31px;background:#EEF1F6;color:#5F6670;font-size:14px}
+.hd span:first-child{text-align:left;padding-left:10px}
+.tr{height:37px;font-size:14px}.tr b{font-weight:500}
+.pn{display:flex;align-items:center;gap:8px;min-width:0;padding-left:10px;font-weight:500;text-align:left}
+.pa{width:22px;height:22px;border-radius:50%;background:#E8ECF2;flex:none;overflow:hidden}.pa svg{display:block;width:100%;height:100%}
+.ft{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:2px 8px;min-height:34px;padding:6px 10px;border-top:1px solid #E6EAF0;font-size:13px}
+@media (max-width:340px){.ov .prev,.ov .dv{display:none}.ov .lb{margin-left:10px;font-size:12px;margin-right:4px}.ball{width:19px;height:19px;margin-right:2px;font-size:12px}.ov .eq{font-size:14px;margin:0 4px 0 1px}.ov .lk{padding-left:6px;font-size:12px}}
+.ft i{font-style:normal;color:var(--wp-accent)}
+</style></head><body><div class="app">
+<nav class="tabs"><span class="tab">Info</span><span class="tab on">Live</span><span class="tab">Commentary</span><span class="tab">Scorecard</span><span class="tab">H2H</span><span class="tab">Stats</span></nav>
+<section class="live">
+<div class="row"><div class="tm"><span class="lg" data-wp-logo><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#9B1B30"/><text x="20" y="28" text-anchor="middle" font-size="23" font-weight="700" fill="#fff" font-family="Ubuntu,system-ui,sans-serif">R</text></svg></span><b data-wp-team>MR</b><span class="pp">PP</span></div><div class="sc"><b data-wp-score>149/5</b><span data-wp-overs>(18.3)</span></div></div>
+
+<div class="wp" data-wp>
+<svg viewBox="0 255 1080 385" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Cricket pitch">
+<polygon points="122,537 958,537 1043,614 37,614" fill="#EEF3F9"/>
+<g style="filter:drop-shadow(0 3px 4px rgba(30,50,90,.14))"><polygon points="237,547 843,547 985,601 100,601" fill="#fff" stroke="var(--wp-line)" stroke-width="2" stroke-linejoin="round"/></g>
+<g stroke="var(--wp-line)" stroke-width="2" fill="none" stroke-linecap="round"><line data-cl x1="235" y1="549" x2="176" y2="598"/><line x1="845" y1="549" x2="905" y2="598"/><line x1="226" y1="549" x2="236" y2="549"/><line x1="844" y1="549" x2="854" y2="549"/></g>
+<g stroke="#3B4350" stroke-width="3.2" stroke-linecap="round">
+<line x1="199.5" y1="578.5" x2="199.5" y2="550.5"/><line x1="205.5" y1="573.5" x2="205.5" y2="545.5"/><line x1="211.5" y1="568.5" x2="211.5" y2="540.5"/>
+<line x1="199.5" y1="549" x2="205.5" y2="544" stroke="#C98B4E" stroke-width="2.4"/><line x1="205.5" y1="544" x2="211.5" y2="539" stroke="#C98B4E" stroke-width="2.4"/>
+<line class="rs1" x1="869" y1="568.6" x2="869" y2="540.6" style="transform-origin:869px 568.6px"/><line class="rs2" x1="875" y1="573.5" x2="875" y2="545.5" style="transform-origin:875px 573.5px"/><line class="rs3" x1="881" y1="578.4" x2="881" y2="550.4" style="transform-origin:881px 578.4px"/>
+<line class="rb1" x1="869" y1="539.1" x2="875" y2="544" stroke="#C98B4E" stroke-width="2.4" style="transform-origin:872px 541.5px"/><line class="rb2" x1="875" y1="544" x2="881" y2="548.9" stroke="#C98B4E" stroke-width="2.4" style="transform-origin:878px 546.5px"/></g>
+<ellipse data-sh cx="0" cy="0" rx="9" ry="3" fill="rgba(30,50,90,.25)" style="opacity:0;transform:translate(215px,574px)"/>
+<circle data-ru cx="0" cy="0" r="10" fill="#fff" stroke="var(--wp-accent)" stroke-width="4" style="opacity:0;transform:translate(60px,574px)"/>
+<circle data-b cx="0" cy="0" r="8" fill="var(--wp-ball)" stroke="#fff" stroke-width="2.5" style="opacity:0;transform:translate(215px,499px)"/>
+</svg>
+<div class="wp-fx" data-fx></div>
+<div class="wp-bip" data-bip><i></i>BALL IN PLAY</div>
+<div class="wp-res" data-res></div>
+<div class="wp-sr" data-live aria-live="polite"></div>
+</div>
+
+<div class="pills"><span class="pill">CRR: <b data-wp-crr>8.05</b></span><span class="pill">RRR: <b data-wp-rrr>–</b></span><span class="pill t">Target: <b data-wp-target>–</b></span></div>
+</section>
+<div class="req" data-wp-need>MR elected to bat</div>
+
+<div class="ov" data-wp-over><span class="prev"></span><span class="dv"></span><span class="lb">Over 19 -</span><span class="ball">1</span><span class="ball g">4</span><span class="ball">0</span><span class="ball e">·</span><span class="ball e">·</span><span class="ball e">·</span><span class="eq">= 5</span><span class="lk">Overs ›</span></div>
+
+<div class="sec">Win Probability</div>
+<div class="cd" data-wp-winprob>
+<div class="wt"><span><i class="tl" style="background:#9B1B30">R</i>24%</span><span>76%<i class="tl" style="background:#F08A1C">S</i></span></div>
+<div class="wb"><i style="width:calc(24% - 1px);background:#2F73D9"></i><i style="flex:1;background:#FF7A00"></i></div>
+<div class="bx"><span class="sel"><i class="tl" style="background:#F08A1C;width:18px;height:18px;font-size:10px">S</i>PS</span><span class="no">30</span><span class="yes">31</span></div>
+<div class="sp"></div>
+<div class="or"><div><h3>20 Over Runs</h3><small>Min 166 | Max 170 | Open 168</small></div><div class="r"><div class="pl"><span class="no">No <b>167</b></span><span class="yes">Yes <b>168</b></span></div><span class="go">19 runs in 9 balls</span></div></div>
+</div>
+
+<div class="cd" data-wp-batters style="margin-top:20px">
+<div class="hd"><span>Batter</span><span>R</span><span>B</span><span>4s</span><span>6s</span><span>SR</span></div>
+<div class="tr"><span class="pn"><span class="pa"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="4.2" fill="#B9C2CF"/><path d="M3 24c0-6 4-9 9-9s9 3 9 9z" fill="#B9C2CF"/></svg></span><span style="white-space:nowrap">W Sutherland</span><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="-1" width="7" height="19" rx="3" transform="rotate(40 12 12)" fill="#2F6FD6"/></svg></span><b>35</b><span>23</span><span>3</span><span>2</span><span>152.2</span></div>
+<div class="tr"><span class="pn"><span class="pa"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="4.2" fill="#B9C2CF"/><path d="M3 24c0-6 4-9 9-9s9 3 9 9z" fill="#B9C2CF"/></svg></span><span style="white-space:nowrap">BAD Manenti</span></span><b>7</b><span>8</span><span>0</span><span>0</span><span>87.5</span></div>
+<div class="ft"><span><i>P’ship:</i> 31 (19)</span><span><i>Last Wkt:</i> Michael Bracewell 63 (39)</span></div>
+</div>
+
+<div class="cd" data-wp-bowlers>
+<div class="hd"><span>Bowler</span><span>O</span><span>M</span><span>R</span><span>W</span><span>Eco</span></div>
+<div class="tr"><span class="pn"><span class="pa"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="4.2" fill="#B9C2CF"/><path d="M3 24c0-6 4-9 9-9s9 3 9 9z" fill="#B9C2CF"/></svg></span><span style="white-space:nowrap">L Morris</span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="6" fill="#E8B739"/></svg></span><span>3.3</span><span>0</span><span>22</span><b>2</b><span>6.3</span></div>
+</div>
+
+</div>
+<script>
+/* WicketlyPitch.onDelivery({ id, outcome, runs })
+   outcome: "0","1","2","3","4","6","W","WD","NB" (also "B","LB").
+   Deliveries are queued; the same id (or same over/ball/outcome/runs signature) is ignored.
+   Animates only for a new completed delivery, and never changes score, overs, CRR, RRR or target (your app owns those).
+   Events on [data-wp]: "wicketly:delivery-start" and "wicketly:delivery-complete". */
+(function(){
+var root=document.querySelector('[data-wp]');if(!root)return;
+var $=function(s){return root.querySelector(s)};
+var mq=matchMedia('(prefers-reduced-motion: reduce)'),RM=mq.matches;
+function setRM(v){RM=!!v;root.classList.toggle('wp-rm',RM)}
+setRM(RM);if(mq.addEventListener)mq.addEventListener('change',function(e){setRM(e.matches)});
+var sleep=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
+function an(el,kf,o){o=Object.assign({duration:400,fill:'forwards',easing:'ease-in-out'},o||{});if(RM)o.duration=1;return el.animate(kf,o).finished.catch(function(){})}
+var ball=$('[data-b]'),sh=$('[data-sh]'),cl=$('[data-cl]'),ru=$('[data-ru]'),bip=$('[data-bip]'),res=$('[data-res]'),fx=$('[data-fx]'),live=$('[data-live]');
+var GY=574,C=[830,549.7]; /* GY = ground line of the pitch, C = bat-contact point at the batter's end */
+function T(x,y,sc){return 'translate('+x.toFixed(1)+'px,'+y.toFixed(1)+'px) scale('+(sc==null?1:sc).toFixed(2)+')'}
+/* Projectile helpers: x is linear in time; height is a parabola, so the arc is smooth and has no wobble. */
+function par(x0,x1,h0,hp,xa,hz,n){var a=(hz-hp)/((x1-xa)*(x1-xa)),o=[];for(var i=0;i<=n;i++){var x=x0+(x1-x0)*i/n;o.push([x,GY-(hp+a*(x-xa)*(x-xa))])}return o}
+function drop(p,q,n){var o=[];for(var i=0;i<=n;i++){var u=i/n;o.push([p[0]+(q[0]-p[0])*u,p[1]+(q[1]-p[1])*u*u])}return o}
+function kfs(P,T0,sc0,sc1){var n=P.length-1;return P.map(function(p,i){return{transform:T(p[0],p[1],sc0+(sc1-sc0)*i/n),offset:i/n}})}
+/* Delivery: release above the bowler-end crease, descend in an arc, bounce on the pitch, rise to the batter. Same for every outcome. */
+var PRE=par(215,665,0,76,265,0,26);
+function delivery(){var pre=PRE,post=par(665,830,0,30,780,24.3,12),all=pre.concat(post.slice(1)),T1=620,T2=320,tot=T1+T2,k=[],sk=[];
+all.forEach(function(p,i){var t=i<=26?T1*i/26:T1+T2*(i-26)/12,h=GY-p[1];k.push({transform:T(p[0],p[1],1),offset:t/tot});sk.push({transform:T(p[0],GY,Math.max(.35,1-h/110)),offset:t/tot})});
+return{ball:k,shadow:sk,ms:tot}}
+var CFG={'0':{t:'0'},'1':{t:'1'},'2':{t:'2'},'3':{t:'3'},'4':{t:'4',fx:['--wp-green',2,.45]},'6':{t:'6',fx:['--wp-blue',2,.45]},'W':{t:'W',fx:['--wp-red',3,.6]},'WD':{t:'WD',fx:['--wp-amber',2,.4]},'NB':{t:'NB',fx:['--wp-amber',2,.4]},'B':{t:'B'},'LB':{t:'LB'}};
+var SAY={'0':'Dot ball','1':'1 run','2':'2 runs','3':'3 runs','4':'Four','6':'Six','W':'Wicket','WD':'Wide','NB':'No ball','B':'Bye','LB':'Leg bye'};
+function flash(v,n,peak){fx.style.background='var('+v+')';
+if(RM)return an(fx,[{opacity:peak*.6},{opacity:peak*.6}],{duration:900});
+var k=[{opacity:0}];for(var i=0;i<n;i++)k.push({opacity:peak},{opacity:0});
+return an(fx,k,{duration:n*420,easing:'linear'})}
+function stumpsFall(){var S=[['.rs1','translate(8px,2px) rotate(38deg)'],['.rs2','translate(14px,3px) rotate(80deg)'],['.rs3','translate(8px,2px) rotate(58deg)'],['.rb1','translate(10px,-22px) rotate(150deg)'],['.rb2','translate(24px,-12px) rotate(-140deg)']];
+return Promise.all(S.map(function(x){return an($(x[0]),[{transform:'translate(0px,0px) rotate(0deg)'},{transform:x[1]}],{duration:520,easing:'cubic-bezier(.3,0,.8,.6)'})}))}
+function reset(){[ball,sh,ru,cl,res,fx].concat([].slice.call(root.querySelectorAll('.rs1,.rs2,.rs3,.rb1,.rb2'))).forEach(function(e){e.getAnimations().forEach(function(a){a.cancel()})});
+ball.style.opacity=0;sh.style.opacity=0;ru.style.opacity=0;bip.style.opacity=0;res.style.opacity=0;fx.style.opacity=0}
+/* Result-specific movement, played only after bat contact. */
+async function after(o){
+var G=function(x,y){return[x,y]};
+async function roll(from,to,ms,s1){await an(ball,[{transform:T(from[0],from[1],1)},{transform:T(to[0],to[1],s1)}],{duration:ms,easing:'cubic-bezier(.15,.6,.3,1)'})}
+async function fall(to,ms){await an(ball,kfs(drop(C,to,10),0,1,1),{duration:ms,easing:'linear'})}
+switch(o){
+case '0':case 'NB':await fall([842,574],170);await roll([842,574],[866,578],430,1);break;
+case '1':await fall([876,576],200);await roll([876,576],[962,522],700,.78);break;
+case '2':await fall([876,576],200);await roll([876,576],[1012,504],800,.72);break;
+case '3':await fall([876,576],200);await roll([876,576],[1056,488],900,.68);break;
+case '4':await fall([868,576],170);await roll([868,576],[1100,420],520,.68);break;
+case '6':await an(ball,kfs(quad(C,[985,95],[1130,300],18),0,1,1.5),{duration:950,easing:'linear'});break;
+case 'W':await an(ball,[{transform:T(C[0],C[1],1)},{transform:T(868,557,1)}],{duration:130,easing:'ease-in'});
+ stumpsFall();await an(ball,kfs(drop([868,557],[846,580],8),0,1,1),{duration:300,easing:'ease-out'});break;
+case 'WD':await an(ball,[{transform:T(C[0],C[1],1)},{transform:T(1070,478,.8)}],{duration:650,easing:'linear'});break;
+case 'B':await fall([880,586],220);await roll([880,586],[990,510],680,.75);break;
+case 'LB':await fall([850,580],200);await roll([850,580],[930,534],600,.8);break}
+}
+function quad(a,c,b,n){var o=[];for(var i=0;i<=n;i++){var t=i/n,u=1-t;o.push([u*u*a[0]+2*u*t*c[0]+t*t*b[0],u*u*a[1]+2*u*t*c[1]+t*t*b[1]])}return o}
+async function play(d){var o=d.outcome,c=CFG[o],f;
+root.dispatchEvent(new CustomEvent('wicketly:delivery-start',{bubbles:true,detail:d}));
+bip.style.opacity=1; /* 1. BALL IN PLAY first, result hidden */
+ru.style.opacity=1; /* 2. short straight run-up marker at the bowler's end (no player) */
+await an(ru,[{transform:T(60,GY,1)},{transform:T(190,GY,1)}],{duration:450,easing:'ease-in'});if(RM)await sleep(300);
+ru.style.opacity=0;ball.style.opacity=1;sh.style.opacity=1; /* 3. release, airborne arc, bounce, rise to the batter */
+var D=delivery();
+await Promise.all([an(ball,D.ball,{duration:D.ms,easing:'linear'}),an(sh,D.shadow,{duration:D.ms,easing:'linear'})]);if(RM)await sleep(400);
+sh.style.opacity=0;bip.style.opacity=0; /* 4. only now is the delivery result shown */
+res.textContent=c.t;live.textContent=SAY[o];
+var e=[an(res,[{opacity:0,transform:'translateY(-50%) scale(.6)'},{opacity:1,transform:'translateY(-50%) scale(1)'}],{duration:260,easing:'cubic-bezier(.2,1.4,.4,1)'})];
+if(c.fx)e.push(flash(c.fx[0],c.fx[1],c.fx[2])); /* 5. full-area effect */
+if(o==='NB')e.push(an(cl,[{stroke:'#E8830C',strokeWidth:5},{stroke:'#E8830C',strokeWidth:5}],{duration:900}));
+e.push(after(o).then(function(){return an(ball,[{opacity:1},{opacity:0}],{duration:200})}));
+await Promise.all(e);await sleep(RM?1200:800);
+await an(res,[{opacity:1},{opacity:0}],{duration:240});
+reset(); /* 6. back to ready */
+root.dispatchEvent(new CustomEvent('wicketly:delivery-complete',{bubbles:true,detail:d}))}
+var seen=[],q=[],busy=false;
+var ALIAS={'WIDE':'WD','NOBALL':'NB','NO BALL':'NB','WICKET':'W','OUT':'W','FOUR':'4','SIX':'6','DOT':'0','BYE':'B','LEGBYE':'LB','LEG BYE':'LB'};
+function norm(o){o=String(o==null?'':o).trim().toUpperCase();return ALIAS[o]||o}
+function key(d){return d.id!=null?'id:'+d.id:'sig:'+[d.over,d.ball,d.outcome,d.runs].join('|')}
+async function drain(){if(busy)return;busy=true;try{while(q.length){try{await play(q.shift())}catch(x){console.warn('WicketlyPitch',x);reset()}}}finally{busy=false}}
+function onDelivery(d){if(!d||typeof d!=='object')return false;var o=norm(d.outcome);
+if(!CFG[o]){console.warn('WicketlyPitch: unknown outcome',d.outcome);return false}
+var k=key(d);if(seen.indexOf(k)>-1)return false;seen.push(k);if(seen.length>500)seen.shift();
+q.push({id:d.id,outcome:o,runs:d.runs});drain();return true}
+window.WicketlyPitch={onDelivery:onDelivery,setReducedMotion:setRM};
+})();
+</script>
+</body></html>
