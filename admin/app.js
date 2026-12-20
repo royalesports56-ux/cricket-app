@@ -128,7 +128,15 @@
     window.setTimeout(() => el.remove(), 3400);
   }
 
+  const MATCH_LIVE_CACHE_TTL_MS = 30_000;
+  const MATCH_LIVE_CACHE_MAX_ENTRIES = 50;
+  const matchLiveCache = new Map();
+  let activeModalMatchId = null;
+  let modalRequestSeq = 0;
+
   function clearData() {
+    matchLiveCache.clear();
+    closeMatchDetailModal();
     ctx.data = {
       summary: null,
       matches: null,
@@ -138,6 +146,438 @@
       settings: null,
       users: null
     };
+  }
+
+  function isPlainObject(val) {
+    return Boolean(val && typeof val === "object" && !Array.isArray(val));
+  }
+
+  function safeText(val, fallback = "—") {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      return trimmed ? trimmed : fallback;
+    }
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return String(val);
+    }
+    return fallback;
+  }
+
+  function safeNum(val, decimals = null) {
+    if (val === null || val === undefined || val === "") return "—";
+    if (typeof val === "boolean" || typeof val === "object") return "—";
+    const num = Number(val);
+    if (!Number.isFinite(num)) return "—";
+    if (decimals !== null) return num.toFixed(decimals);
+    return String(num);
+  }
+
+  function optionalText(val) {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      return trimmed || null;
+    }
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return String(val);
+    }
+    return null;
+  }
+
+  function formatModalTs(val) {
+    if (!val) return "—";
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return safeText(val);
+    return `${d.toISOString().replace("T", " ").slice(0, 19)} UTC`;
+  }
+
+  function getCachedMatchLive(matchId) {
+    const key = String(matchId);
+    const entry = matchLiveCache.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.cachedAt >= MATCH_LIVE_CACHE_TTL_MS) {
+      matchLiveCache.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  function setCachedMatchLive(matchId, entry) {
+    const key = String(matchId);
+    if (matchLiveCache.has(key)) matchLiveCache.delete(key);
+    while (matchLiveCache.size >= MATCH_LIVE_CACHE_MAX_ENTRIES) {
+      const oldestKey = matchLiveCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      matchLiveCache.delete(oldestKey);
+    }
+    matchLiveCache.set(key, entry);
+  }
+
+  function hasLiveScoreData(cs) {
+    if (!isPlainObject(cs)) return false;
+    return (
+      optionalText(cs.team) !== null ||
+      safeNum(cs.runs) !== "—" ||
+      safeNum(cs.wickets) !== "—" ||
+      safeNum(cs.overs) !== "—"
+    );
+  }
+
+  function formatScorePair(runs, wickets) {
+    const r = safeNum(runs);
+    const w = safeNum(wickets);
+    if (r === "—" && w === "—") return "—";
+    if (w === "—") return r;
+    if (r === "—") return `—/${w}`;
+    return `${r}/${w}`;
+  }
+
+  function findMatchRecord(matchId) {
+    if (!Array.isArray(ctx.data.matches)) return null;
+    return ctx.data.matches.find((m) => String(m.matchId) === String(matchId)) || null;
+  }
+
+  function closeMatchDetailModal() {
+    activeModalMatchId = null;
+    modalRequestSeq++;
+    const root = document.getElementById("adminModalRoot");
+    if (root) root.innerHTML = "";
+    document.body.classList.remove("has-modal");
+  }
+
+  function renderMatchMetaSection(match, liveData) {
+    const dataObj = isPlainObject(liveData) ? liveData : {};
+    const statusText = optionalText(match?.status) || optionalText(dataObj.status) || "—";
+    const stateText = optionalText(match?.state) || optionalText(dataObj.state) || "—";
+    const startText = optionalText(match?.startTime) || optionalText(dataObj.start_time) || "—";
+    const rows = [
+      ["Status", statusText],
+      ["State", stateText],
+      ["Start Time", startText],
+      ["Priority", match ? safeText(match.priority) : "—"],
+      ["App Visibility", match ? safeText(match.visibilityMode) : "—"],
+      ["Controls Updated By", match ? safeText(match.controlUpdatedBy, "Default") : "—"],
+      ["D1 Updated", match?.updatedAt ? formatModalTs(match.updatedAt) : "—"]
+    ];
+
+    const optionalFields = [
+      ["Series", optionalText(match?.series) || optionalText(dataObj.series)],
+      ["Format", optionalText(match?.format) || optionalText(dataObj.format)],
+      ["Venue", optionalText(match?.venue) || optionalText(dataObj.venue)],
+      ["Toss", optionalText(match?.toss) || optionalText(dataObj.toss)]
+    ];
+    for (const [label, val] of optionalFields) {
+      if (val) rows.push([label, val]);
+    }
+
+    return `
+      <section class="modal-section">
+        <div class="section-band-head">
+          <span class="section-band-title">Match Metadata (D1)</span>
+        </div>
+        <div class="modal-meta-grid">
+          ${rows.map(([label, value]) => `
+            <div class="modal-meta-cell">
+              <span class="metric-label">${esc(label)}</span>
+              <span class="modal-meta-value">${esc(value)}</span>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  function renderLiveSections(data) {
+    const currentScore = isPlainObject(data.current_score) ? data.current_score : null;
+    const innings = Array.isArray(data.innings) ? data.innings.filter(isPlainObject) : [];
+    const batting = Array.isArray(data.batting) ? data.batting.filter(isPlainObject) : [];
+    const bowling = Array.isArray(data.bowling) ? data.bowling.filter(isPlainObject) : [];
+    const topRunRate = data.run_rate ?? currentScore?.run_rate ?? null;
+
+    const hasAnyContent =
+      hasLiveScoreData(currentScore) ||
+      innings.length > 0 ||
+      batting.length > 0 ||
+      bowling.length > 0;
+
+    if (!hasAnyContent) {
+      return `
+        <section class="modal-section">
+          <div class="modal-state">Live data has not been collected for this match yet.</div>
+        </section>
+      `;
+    }
+
+    const scoreHtml = hasLiveScoreData(currentScore) ? `
+      <section class="modal-section">
+        <div class="section-band-head">
+          <span class="section-band-title">Current Score</span>
+          ${optionalText(currentScore.innings) ? `<span class="section-band-meta">Innings ${esc(safeText(currentScore.innings))}</span>` : ""}
+        </div>
+        <div class="metric-strip cols-4" style="border-bottom:0">
+          <div class="metric-cell">
+            <span class="metric-label">Batting Team</span>
+            <span class="modal-score-team">${esc(safeText(currentScore.team))}</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Score</span>
+            <span class="metric-value">${esc(formatScorePair(currentScore.runs, currentScore.wickets))}</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Overs</span>
+            <span class="metric-value">${esc(safeNum(currentScore.overs))}</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Run Rate</span>
+            <span class="metric-value">${esc(safeNum(topRunRate, 2))}</span>
+          </div>
+        </div>
+      </section>
+    ` : "";
+
+    const inningsHtml = innings.length ? `
+      <section class="modal-section">
+        <div class="section-band-head">
+          <span class="section-band-title">Innings</span>
+          <span class="section-band-meta">${esc(String(innings.length))} total</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Team</th><th class="num">Score</th><th class="num">Overs</th><th class="num">Run Rate</th></tr>
+            </thead>
+            <tbody>
+              ${innings.map((inn) => `
+                <tr>
+                  <td class="cell-primary">${esc(safeText(inn.team))}</td>
+                  <td class="num mono">${esc(formatScorePair(inn.runs, inn.wickets))}</td>
+                  <td class="num mono">${esc(safeNum(inn.overs))}</td>
+                  <td class="num mono">${esc(safeNum(inn.run_rate, 2))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    ` : "";
+
+    const battingHtml = batting.length ? `
+      <section class="modal-section">
+        <div class="section-band-head">
+          <span class="section-band-title">Batting</span>
+          <span class="section-band-meta">${esc(String(batting.length))} players</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Batter</th><th class="num">R</th><th class="num">B</th><th class="num">4s</th><th class="num">6s</th><th class="num">SR</th><th>Dismissal</th></tr>
+            </thead>
+            <tbody>
+              ${batting.map((b) => `
+                <tr>
+                  <td class="cell-primary nowrap">${esc(safeText(b.name))}</td>
+                  <td class="num mono">${esc(safeNum(b.runs))}</td>
+                  <td class="num mono">${esc(safeNum(b.balls))}</td>
+                  <td class="num mono">${esc(safeNum(b.fours))}</td>
+                  <td class="num mono">${esc(safeNum(b.sixes))}</td>
+                  <td class="num mono">${esc(safeNum(b.sr ?? b.strike_rate ?? b.strikeRate, 2))}</td>
+                  <td class="cell-secondary">${esc(safeText(b.dismissal, "Not out"))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    ` : "";
+
+    const bowlingHtml = bowling.length ? `
+      <section class="modal-section">
+        <div class="section-band-head">
+          <span class="section-band-title">Bowling</span>
+          <span class="section-band-meta">${esc(String(bowling.length))} bowlers</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Bowler</th><th class="num">O</th><th class="num">M</th><th class="num">R</th><th class="num">W</th><th class="num">Econ</th></tr>
+            </thead>
+            <tbody>
+              ${bowling.map((bw) => `
+                <tr>
+                  <td class="cell-primary nowrap">${esc(safeText(bw.name))}</td>
+                  <td class="num mono">${esc(safeNum(bw.overs))}</td>
+                  <td class="num mono">${esc(safeNum(bw.maidens))}</td>
+                  <td class="num mono">${esc(safeNum(bw.runs))}</td>
+                  <td class="num mono">${esc(safeNum(bw.wickets))}</td>
+                  <td class="num mono">${esc(safeNum(bw.econ ?? bw.economy, 2))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    ` : "";
+
+    return `${scoreHtml}${inningsHtml}${battingHtml}${bowlingHtml}`;
+  }
+
+  function renderMatchDetailModal(view) {
+    const root = document.getElementById("adminModalRoot");
+    if (!root) return;
+
+    const match = view.match;
+    const matchId = safeText(match?.matchId ?? view.matchId);
+    const title = optionalText(match?.title) || optionalText(view.liveData?.title) || "Match Details";
+    const metaHtml = renderMatchMetaSection(match, view.liveData);
+
+    let bodyHtml = "";
+    if (view.state === "loading") {
+      bodyHtml = `
+        <section class="modal-section">
+          <div class="modal-state is-loading">
+            <span class="modal-spinner" aria-hidden="true"></span>
+            <span>Loading live match snapshot…</span>
+          </div>
+        </section>
+      `;
+    } else if (view.state === "empty") {
+      bodyHtml = `
+        <section class="modal-section">
+          <div class="modal-state">Live data has not been collected for this match yet.</div>
+        </section>
+      `;
+    } else if (view.state === "error") {
+      bodyHtml = `
+        <section class="modal-section">
+          <div class="modal-state is-error">${esc(safeText(view.errorMessage, "Unable to load live match data."))}</div>
+        </section>
+      `;
+    } else if (view.state === "ready" && isPlainObject(view.liveData)) {
+      bodyHtml = renderLiveSections(view.liveData);
+    }
+
+    let footerStatus = "GET /matches/:id/live";
+    if (view.state === "ready" || view.state === "empty") {
+      const tsText = view.fetchedAt ? `Snapshot: ${formatModalTs(view.fetchedAt)}` : "Snapshot time unavailable";
+      if (view.fromCache) {
+        const ageSec = Math.max(0, Math.round((Date.now() - view.cachedAt) / 1000));
+        footerStatus = `Cached (${ageSec}s ago) · ${tsText}`;
+      } else {
+        footerStatus = `Loaded · ${tsText}`;
+      }
+    }
+
+    root.innerHTML = `
+      <div class="modal-backdrop" data-action="modal-close-backdrop" role="presentation">
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="matchDetailModalTitle">
+          <header class="modal-header">
+            <div class="modal-title-group">
+              <h2 id="matchDetailModalTitle" class="modal-title">${esc(title)}</h2>
+              <div class="modal-subtitle mono">Match ID: ${esc(matchId)}</div>
+            </div>
+            <button type="button" class="btn btn-sm" data-action="modal-close" aria-label="Close match details">Close</button>
+          </header>
+          <div class="modal-body">
+            ${metaHtml}
+            ${bodyHtml}
+          </div>
+          <footer class="modal-footer">
+            <span class="modal-footer-meta mono">${esc(footerStatus)}</span>
+            <div class="modal-footer-actions">
+              <button type="button" class="btn btn-sm" data-action="match-detail-refresh" data-id="${esc(String(matchId))}" ${view.state === "loading" ? "disabled" : ""}>Refresh Live</button>
+              <button type="button" class="btn btn-sm" data-action="modal-close">Close</button>
+            </div>
+          </footer>
+        </div>
+      </div>
+    `;
+    document.body.classList.add("has-modal");
+  }
+
+  async function openMatchDetailModal(matchId, opts = {}) {
+    if (!matchId) return;
+    const match = findMatchRecord(matchId);
+    activeModalMatchId = String(matchId);
+    const seq = ++modalRequestSeq;
+
+    if (!opts.forceRefresh) {
+      const cached = getCachedMatchLive(matchId);
+      if (cached) {
+        renderMatchDetailModal({
+          matchId,
+          match,
+          state: cached.kind === "empty" ? "empty" : "ready",
+          liveData: cached.data,
+          fetchedAt: cached.fetchedAt,
+          fromCache: true,
+          cachedAt: cached.cachedAt
+        });
+        return;
+      }
+    }
+
+    renderMatchDetailModal({ matchId, match, state: "loading" });
+
+    const res = await api.call("matchLive", { params: { id: matchId } });
+    if (seq !== modalRequestSeq || activeModalMatchId !== String(matchId)) return;
+
+    if (!res.ok) {
+      if (res.status === 404) {
+        const cachedAt = Date.now();
+        setCachedMatchLive(matchId, { kind: "empty", data: null, fetchedAt: null, cachedAt });
+        renderMatchDetailModal({
+          matchId,
+          match,
+          state: "empty",
+          liveData: null,
+          fetchedAt: null,
+          fromCache: false,
+          cachedAt
+        });
+        return;
+      }
+      renderMatchDetailModal({
+        matchId,
+        match,
+        state: "error",
+        errorMessage: res.error || "Unable to load live match data."
+      });
+      return;
+    }
+
+    const payload = isPlainObject(res.data?.data) ? res.data.data : null;
+    const fetchedAt = optionalText(res.data?.fetched_at);
+    const hasContent = payload && (
+      hasLiveScoreData(payload.current_score) ||
+      (Array.isArray(payload.innings) && payload.innings.some(isPlainObject)) ||
+      (Array.isArray(payload.batting) && payload.batting.some(isPlainObject)) ||
+      (Array.isArray(payload.bowling) && payload.bowling.some(isPlainObject))
+    );
+    const cachedAt = Date.now();
+
+    if (!hasContent) {
+      setCachedMatchLive(matchId, { kind: "empty", data: payload, fetchedAt, cachedAt });
+      renderMatchDetailModal({
+        matchId,
+        match,
+        state: "empty",
+        liveData: payload,
+        fetchedAt,
+        fromCache: false,
+        cachedAt
+      });
+      return;
+    }
+
+    setCachedMatchLive(matchId, { kind: "ok", data: payload, fetchedAt, cachedAt });
+    renderMatchDetailModal({
+      matchId,
+      match,
+      state: "ready",
+      liveData: payload,
+      fetchedAt,
+      fromCache: false,
+      cachedAt
+    });
   }
 
   function hasPerm(perm) {
@@ -359,6 +799,18 @@
       return setRoute("users");
     }
 
+    if (action === "modal-close") return closeMatchDetailModal();
+    if (action === "modal-close-backdrop") {
+      if (event.target === btn) closeMatchDetailModal();
+      return;
+    }
+    if (action === "match-detail") {
+      return openMatchDetailModal(btn.dataset.id, { forceRefresh: false });
+    }
+    if (action === "match-detail-refresh") {
+      return openMatchDetailModal(btn.dataset.id, { forceRefresh: true });
+    }
+
     if (action === "refresh-match") {
       const id = btn.dataset.id;
       const r = await api.call("matchRefresh", { params: { id }, body: {} });
@@ -498,9 +950,15 @@
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && navOpen) {
-      navOpen = false;
-      render();
+    if (event.key === "Escape") {
+      if (activeModalMatchId !== null) {
+        closeMatchDetailModal();
+        return;
+      }
+      if (navOpen) {
+        navOpen = false;
+        render();
+      }
     }
   });
 

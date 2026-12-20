@@ -368,7 +368,12 @@
                     <td class="mono">${esc(m.priority)}</td>
                     <td class="mono">${esc(m.visibilityMode)}</td>
                     <td class="num mono cell-secondary">${esc(formatTs(m.updatedAt))}</td>
-                    <td class="num"><button type="button" class="btn btn-sm" data-action="refresh-match" data-id="${esc(m.matchId)}" ${canRefresh ? "" : "disabled"}>Queue Refresh</button></td>
+                    <td class="num">
+                      <div class="table-actions">
+                        <button type="button" class="btn btn-sm" data-action="match-detail" data-id="${esc(m.matchId)}">Details</button>
+                        <button type="button" class="btn btn-sm" data-action="refresh-match" data-id="${esc(m.matchId)}" ${canRefresh ? "" : "disabled"}>Queue Refresh</button>
+                      </div>
+                    </td>
                   </tr>
                 `).join("")
                 : unavailableRow(7, ctx.data.matches ? "No matching rows" : "Matches list unavailable", ctx.data.matches ? "Try clearing the filter." : authReason(ctx))}
@@ -440,11 +445,17 @@
             <tbody>
               ${entries.map(([key, path]) => {
                 const isPublicAuth = key === "authSession" || key === "authBootstrap" || key === "authLogin" || key === "authLogout";
+                const isPublicRead = key === "matchLive";
+                const authLabel = isPublicRead
+                  ? "Public read-only snapshot"
+                  : isPublicAuth
+                    ? "Public auth (CSRF-checked on mutations)"
+                    : "Session cookie + RBAC";
                 return `
                   <tr>
                     <td class="mono cell-primary">${esc(key)}</td>
                     <td class="mono">${esc(path)}</td>
-                    <td class="cell-secondary">${isPublicAuth ? "Public auth (CSRF-checked on mutations)" : "Session cookie + RBAC"}</td>
+                    <td class="cell-secondary">${authLabel}</td>
                   </tr>
                 `;
               }).join("")}

@@ -18,6 +18,7 @@
     authChangePassword: "POST /admin-api/auth/password",
     dashboardSummary: "GET /admin-api/summary",
     matchesList: "GET /admin-api/matches",
+    matchLive: "GET /matches/:id/live",
     matchPriority: "PATCH /admin-api/matches/:id/priority",
     matchPriorityBulk: "POST /admin-api/matches/priority/bulk",
     matchVisibility: "PATCH /admin-api/matches/:id/visibility",
