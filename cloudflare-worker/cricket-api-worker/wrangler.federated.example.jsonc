@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cricket-api-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["*/2 * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "cricket_db",
+      "database_name": "cricket-db",
+      "database_id": "478b05e9-be2a-4584-b605-6a86d2663d2d",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "AUTH_CRYPTO_MODE": "remote",
+    "PASSWORD_VERIFIER_URL": "https://REPLACE_WITH_CLOUD_RUN_BASE_URL.a.run.app"
+  },
+  "federated_credentials": [
+    {
+      "binding": "PASSWORD_VERIFIER_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/REPLACE_PROJECT_NUMBER/locations/global/workloadIdentityPools/cloudflare-workers-pool/providers/cloudflare-cricket-worker",
+      "service_account": "wicketly-worker-invoker@REPLACE_PROJECT_ID.iam.gserviceaccount.com",
+      "target_url": "https://REPLACE_WITH_CLOUD_RUN_BASE_URL.a.run.app"
+    }
+  ]
+}

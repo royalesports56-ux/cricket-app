@@ -1,12 +1,18 @@
-/* Wicketly Admin Control Center — Worker / D1 Integration Adapter
- * Preserves existing PLANNED_ENDPOINTS paths verbatim.
- * Authentication uses Cloudflare Access JWT (Cf-Access-Jwt-Assertion / CF_Authorization).
- * No email/password login, no client-side bypass, and no simulated authentication.
+/* Wicketly Admin Control Center — Real Worker API Client
+ * Connects to the Cloudflare Worker /admin-api/* custom auth & RBAC backend.
+ * - Uses HttpOnly, Secure, SameSite session cookies via credentials: "include".
+ * - Sends X-Requested-With: WicketlyAdmin CSRF header on all requests.
+ * - Never stores passwords or session tokens in localStorage or sessionStorage.
  */
 (function (global) {
   "use strict";
 
+  const CSRF_HEADER_NAME = "X-Requested-With";
+  const CSRF_HEADER_VALUE = "WicketlyAdmin";
+
   const PLANNED_ENDPOINTS = {
+    authSession: "GET /admin-api/auth/session",
+    authBootstrap: "POST /admin-api/auth/bootstrap",
     authLogin: "POST /admin-api/auth/login",
     authLogout: "POST /admin-api/auth/logout",
     authChangePassword: "POST /admin-api/auth/password",
@@ -21,123 +27,115 @@
     collectorControl: "POST /admin-api/collector/:action",
     apiConfig: "PATCH /admin-api/api-config",
     cloudflareUsage: "GET /admin-api/cloudflare/metrics",
+    alertsList: "GET /admin-api/alerts",
     alertsMarkRead: "PATCH /admin-api/alerts/:id/read",
     auditLogs: "GET /admin-api/audit-logs",
-    appSettings: "PUT /admin-api/settings"
+    settingsRead: "GET /admin-api/settings",
+    appSettings: "PUT /admin-api/settings",
+    usersList: "GET /admin-api/users",
+    usersCreate: "POST /admin-api/users",
+    usersUpdate: "PATCH /admin-api/users/:id"
   };
 
-  function parseEndpoint(spec) {
-    const [method, ...rest] = String(spec || "").split(" ");
-    return { method: method || "GET", path: rest.join(" ") || "/" };
+  function getApiBase() {
+    if (typeof global.ADMIN_API_BASE === "string" && global.ADMIN_API_BASE.trim()) {
+      return global.ADMIN_API_BASE.trim().replace(/\/+$/, "");
+    }
+    if (typeof document !== "undefined") {
+      const meta = document.querySelector('meta[name="admin-api-base"]');
+      if (meta && meta.content && meta.content.trim()) {
+        return meta.content.trim().replace(/\/+$/, "");
+      }
+    }
+    return "";
   }
 
-  function createAdapter() {
-    const adapter = {
-      mode: "access-jwt-required",
-      authMethod: "Cloudflare Access JWT",
-      connected: false,
-      plannedEndpoints: PLANNED_ENDPOINTS,
+  function resolveUrl(spec, params = {}) {
+    const [method, rawPath] = String(spec).split(" ");
+    let path = rawPath || "/";
+    for (const [key, value] of Object.entries(params)) {
+      path = path.replace(`:${key}`, encodeURIComponent(String(value)));
+    }
+    return { method: method || "GET", url: `${getApiBase()}${path}` };
+  }
 
-      /* Honest Cloudflare Access JWT check against existing GET /admin-api/summary.
-       * Sends credentials: "include" so CF_Authorization cookie / Access headers pass through.
-       * Never fabricates a successful session when unreachable, 401/403, 404, or non-JSON.
-       */
-      async checkAccessSession() {
-        const endpoint = PLANNED_ENDPOINTS.dashboardSummary;
-        const { path } = parseEndpoint(endpoint);
-        const checkedAt = new Date().toISOString();
+  async function callApi(routeKey, options = {}) {
+    const spec = PLANNED_ENDPOINTS[routeKey];
+    if (!spec) {
+      return { ok: false, status: 0, unavailable: true, error: "Unknown API route key." };
+    }
 
-        try {
-          const res = await fetch(path, {
-            method: "GET",
-            credentials: "include",
-            headers: { Accept: "application/json" }
-          });
-
-          const contentType = (res.headers.get("content-type") || "").toLowerCase();
-          if (res.status === 401 || res.status === 403) {
-            adapter.connected = false;
-            return {
-              authenticated: false,
-              available: true,
-              status: res.status,
-              endpoint,
-              checkedAt,
-              reason: "Cloudflare Access JWT missing or rejected by the Worker."
-            };
-          }
-
-          if (!res.ok || !contentType.includes("application/json")) {
-            adapter.connected = false;
-            return {
-              authenticated: false,
-              available: false,
-              status: res.status,
-              endpoint,
-              checkedAt,
-              reason: "Admin API endpoint is not connected on this origin."
-            };
-          }
-
-          const data = await res.json();
-          if (!data || typeof data !== "object") {
-            adapter.connected = false;
-            return {
-              authenticated: false,
-              available: false,
-              status: res.status,
-              endpoint,
-              checkedAt,
-              reason: "Unexpected response format from Admin API."
-            };
-          }
-
-          adapter.connected = true;
-          return {
-            authenticated: true,
-            available: true,
-            status: res.status,
-            endpoint,
-            checkedAt,
-            reason: "Verified via Cloudflare Access JWT.",
-            data
-          };
-        } catch (_err) {
-          adapter.connected = false;
-          return {
-            authenticated: false,
-            available: false,
-            status: 0,
-            endpoint,
-            checkedAt,
-            reason: "Network error or Admin API unavailable on this origin."
-          };
-        }
-      },
-
-      async request(routeKey, payload) {
-        const spec = PLANNED_ENDPOINTS[routeKey];
-        if (!spec) {
-          return {
-            ok: false,
-            unavailable: true,
-            error: "Unknown endpoint key.",
-            timestamp: new Date().toISOString()
-          };
-        }
-        return {
-          ok: false,
-          unavailable: true,
-          route: spec,
-          payload: payload ?? null,
-          error: "Cloudflare Access JWT session required; backend API is not connected.",
-          timestamp: new Date().toISOString()
-        };
-      }
+    const { method, url } = resolveUrl(spec, options.params);
+    const headers = {
+      Accept: "application/json",
+      [CSRF_HEADER_NAME]: CSRF_HEADER_VALUE
     };
 
-    return adapter;
+    if (options.bootstrapToken) {
+      headers["X-Bootstrap-Token"] = String(options.bootstrapToken);
+    }
+
+    let body;
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(options.body);
+    }
+
+    try {
+      const res = await fetch(url, {
+        method,
+        credentials: "include",
+        headers,
+        body
+      });
+
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (!contentType.includes("application/json")) {
+        return {
+          ok: false,
+          status: res.status,
+          unavailable: true,
+          route: spec,
+          error: "Admin API backend is not connected on this origin."
+        };
+      }
+
+      const data = await res.json();
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          unavailable: false,
+          route: spec,
+          data,
+          error: (data && data.message) || `Request failed (HTTP ${res.status})`
+        };
+      }
+
+      return { ok: true, status: res.status, unavailable: false, route: spec, data };
+    } catch (_err) {
+      return {
+        ok: false,
+        status: 0,
+        unavailable: true,
+        route: spec,
+        error: "Unable to reach the Admin API backend."
+      };
+    }
   }
 
-  global.AdminApiClient = createAdapter();
+  global.AdminApiClient = {
+    mode: "custom-session-cookie",
+    authMethod: "Username & Password (HttpOnly Session Cookie)",
+    plannedEndpoints: PLANNED_ENDPOINTS,
+    call: callApi,
+    getSession: () => callApi("authSession"),
+    bootstrap: (payload, bootstrapToken) =>
+      callApi("authBootstrap", { body: payload, bootstrapToken }),
+    login: (username, password) =>
+      callApi("authLogin", { body: { username, password } }),
+    logout: () => callApi("authLogout", { body: {} }),
+    changePassword: (currentPassword, newPassword) =>
+      callApi("authChangePassword", { body: { currentPassword, newPassword } })
+  };
 })(window);

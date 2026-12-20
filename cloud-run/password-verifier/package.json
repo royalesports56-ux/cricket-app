@@ -1,0 +1,19 @@
+{
+  "name": "wicketly-password-verifier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stateless PBKDF2-SHA256 password hashing and verification service for Wicketly Admin (Cloud Run review-only).",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/src/server.js",
+    "test": "node --test dist/test/verifier.test.js dist/test/firestore-replay.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

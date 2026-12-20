@@ -1,13 +1,13 @@
-/* Wicketly Admin Control Center — Flat Operations Console Controller
- * Authentication: Cloudflare Access JWT only.
- * - Zero email/password login.
- * - Zero client-side auth bypass or simulated session creation.
- * - Zero sample data presented as live data.
+/* Wicketly Admin Control Center — Real Auth & RBAC Controller
+ * - Uses HttpOnly, Secure, SameSite session cookies via AdminApiClient.
+ * - Never stores passwords or session tokens in localStorage or sessionStorage.
+ * - Never simulates authentication or displays fake data.
  */
 (function () {
   "use strict";
 
   const { escapeHtml: esc } = window.AdminData;
+  const api = window.AdminApiClient;
 
   const ICONS = {
     dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
@@ -72,19 +72,28 @@
   const ctx = {
     auth: {
       checking: false,
+      apiAvailable: false,
       authenticated: false,
-      available: false,
-      status: 0,
-      endpoint: window.AdminApiClient.plannedEndpoints.dashboardSummary,
-      checkedAt: null,
-      reason: "Cloudflare Access JWT verification has not completed."
+      bootstrapAvailable: false,
+      bootstrapRequiresToken: false,
+      user: null,
+      reason: "Checking Admin API session…"
+    },
+    data: {
+      summary: null,
+      matches: null,
+      metrics: null,
+      alerts: null,
+      auditLogs: null,
+      settings: null,
+      users: null
     },
     ui: {
+      authError: "",
       priority: { search: "", statusFilter: "All" },
       visibility: { search: "", statusFilter: "All" },
       matches: { search: "", statusFilter: "All" },
       directoryTab: "teams",
-      alertFilter: "All",
       auditSearch: ""
     }
   };
@@ -116,34 +125,93 @@
     el.className = `toast${tone !== "default" ? ` is-${tone}` : ""}`;
     el.textContent = message;
     root.appendChild(el);
-    window.setTimeout(() => {
-      el.remove();
-    }, 3200);
+    window.setTimeout(() => el.remove(), 3400);
   }
 
-  async function verifyAccessSession(notify = false) {
-    if (ctx.auth.checking) return;
+  function clearData() {
+    ctx.data = {
+      summary: null,
+      matches: null,
+      metrics: null,
+      alerts: null,
+      auditLogs: null,
+      settings: null,
+      users: null
+    };
+  }
+
+  function hasPerm(perm) {
+    return Boolean(ctx.auth.user?.permissions?.includes(perm));
+  }
+
+  async function loadAuthorizedData() {
+    if (!ctx.auth.authenticated) return;
+    const tasks = [];
+
+    if (hasPerm("dashboard.read")) {
+      tasks.push(api.call("dashboardSummary").then((r) => { if (r.ok) ctx.data.summary = r.data.data; }));
+    }
+    if (hasPerm("matches.read")) {
+      tasks.push(api.call("matchesList").then((r) => { if (r.ok) ctx.data.matches = r.data.data.matches; }));
+    }
+    if (hasPerm("metrics.read")) {
+      tasks.push(api.call("cloudflareUsage").then((r) => { if (r.ok) ctx.data.metrics = r.data.data; }));
+    }
+    if (hasPerm("alerts.read")) {
+      tasks.push(api.call("alertsList").then((r) => { if (r.ok) ctx.data.alerts = r.data.data.alerts; }));
+    }
+    if (hasPerm("audit.read")) {
+      tasks.push(api.call("auditLogs").then((r) => { if (r.ok) ctx.data.auditLogs = r.data.data.logs; }));
+    }
+    if (hasPerm("settings.read")) {
+      tasks.push(api.call("settingsRead").then((r) => { if (r.ok) ctx.data.settings = r.data.data.settings; }));
+    }
+    if (hasPerm("users.read")) {
+      tasks.push(api.call("usersList").then((r) => { if (r.ok) ctx.data.users = r.data.data.users; }));
+    }
+
+    await Promise.all(tasks);
+    render();
+  }
+
+  async function checkSession(notify = false) {
     ctx.auth.checking = true;
     render();
 
-    const result = await window.AdminApiClient.checkAccessSession();
-    ctx.auth = {
-      checking: false,
-      authenticated: Boolean(result.authenticated),
-      available: Boolean(result.available),
-      status: result.status || 0,
-      endpoint: result.endpoint,
-      checkedAt: result.checkedAt,
-      reason: result.reason
-    };
+    const res = await api.getSession();
+    ctx.auth.checking = false;
 
-    render();
-    if (notify) {
-      if (ctx.auth.authenticated) {
-        showToast("Cloudflare Access JWT session verified.", "ok");
-      } else {
-        showToast(ctx.auth.reason || "Access JWT not verified.", "warn");
-      }
+    if (!res.ok) {
+      ctx.auth.apiAvailable = false;
+      ctx.auth.authenticated = false;
+      ctx.auth.user = null;
+      ctx.auth.bootstrapAvailable = false;
+      ctx.auth.reason = res.error || "Admin API backend is not connected on this origin.";
+      clearData();
+      render();
+      if (notify) showToast(ctx.auth.reason, "warn");
+      return;
+    }
+
+    ctx.auth.apiAvailable = true;
+    if (res.data.authenticated && res.data.user) {
+      ctx.auth.authenticated = true;
+      ctx.auth.user = res.data.user;
+      ctx.auth.bootstrapAvailable = false;
+      ctx.auth.reason = "Authenticated";
+      ctx.ui.authError = "";
+      render();
+      await loadAuthorizedData();
+      if (notify) showToast(`Signed in as ${res.data.user.username}.`, "ok");
+    } else {
+      ctx.auth.authenticated = false;
+      ctx.auth.user = null;
+      ctx.auth.bootstrapAvailable = Boolean(res.data.bootstrapAvailable);
+      ctx.auth.bootstrapRequiresToken = Boolean(res.data.bootstrapRequiresToken);
+      ctx.auth.reason = "Sign in required.";
+      clearData();
+      render();
+      if (notify) showToast("No active admin session.", "warn");
     }
   }
 
@@ -166,10 +234,12 @@
     const activeTitle = ROUTE_TITLES[currentRoute] || "Dashboard";
     const authTone = ctx.auth.authenticated ? "ok" : ctx.auth.checking ? "muted" : "warn";
     const authShort = ctx.auth.authenticated
-      ? "Access Verified"
+      ? ctx.auth.user.username
       : ctx.auth.checking
         ? "Checking…"
-        : "Unauthenticated";
+        : ctx.auth.apiAvailable
+          ? "Signed Out"
+          : "API Offline";
 
     mount.innerHTML = `
       <div class="app-shell${navOpen ? " is-nav-open" : ""}">
@@ -200,10 +270,10 @@
               <span class="status-dot is-${authTone}" aria-hidden="true"></span>
               <span>${esc(authShort)}</span>
             </div>
-            <div class="session-sub">Cloudflare Access JWT required for live data and mutations.</div>
-            <button type="button" class="sidebar-footer-btn" data-action="check-access" ${ctx.auth.checking ? "disabled" : ""}>
-              ${ctx.auth.checking ? "Checking Access…" : "Check Access Session"}
-            </button>
+            <div class="session-sub">${ctx.auth.authenticated ? esc(ctx.auth.user.role) : "HttpOnly session cookie auth"}</div>
+            ${ctx.auth.authenticated
+              ? `<button type="button" class="sidebar-footer-btn" data-action="logout">Sign Out</button>`
+              : `<button type="button" class="sidebar-footer-btn" data-action="nav" data-route="users">Sign In</button>`}
           </div>
         </aside>
 
@@ -222,7 +292,7 @@
             <div class="topbar-right">
               <span class="auth-inline-indicator">
                 <span class="status-dot is-${authTone}" aria-hidden="true"></span>
-                <span class="auth-label-long">Cloudflare Access:</span>
+                <span class="auth-label-long">Session:</span>
                 <strong>${esc(authShort)}</strong>
               </span>
             </div>
@@ -232,13 +302,11 @@
             <div class="access-strip" role="status" aria-live="polite">
               <div class="access-strip-msg">
                 <span class="status-dot is-${authTone}" aria-hidden="true"></span>
-                <span><strong>Cloudflare Access JWT required:</strong> ${esc(ctx.auth.reason)}</span>
+                <span><strong>${ctx.auth.apiAvailable ? "Authentication required:" : "Backend not connected:"}</strong> ${esc(ctx.auth.reason)}</span>
               </div>
               <div class="access-strip-actions">
-                <button type="button" class="btn btn-sm" data-action="nav" data-route="users">Auth Details</button>
-                <button type="button" class="btn btn-sm" data-action="check-access" ${ctx.auth.checking ? "disabled" : ""}>
-                  ${ctx.auth.checking ? "Checking…" : "Retry"}
-                </button>
+                <button type="button" class="btn btn-sm" data-action="nav" data-route="users">Sign In</button>
+                <button type="button" class="btn btn-sm" data-action="check-session" ${ctx.auth.checking ? "disabled" : ""}>Retry</button>
               </div>
             </div>
           ` : ""}
@@ -248,40 +316,24 @@
           </main>
 
           <footer class="console-footer">
-            <span>Wicketly Admin Control Center · Standalone route <span class="mono">/admin/</span></span>
-            <span>Auth: Cloudflare Access JWT · No email/password login · API contract preserved</span>
+            <span>Wicketly Admin Control Center · <span class="mono">/admin/</span></span>
+            <span>Auth: D1 PBKDF2 + HttpOnly Cookie · No tokens in localStorage</span>
           </footer>
         </div>
       </div>
     `;
   }
 
-  document.addEventListener("click", (event) => {
+  document.addEventListener("click", async (event) => {
     const btn = event.target.closest("[data-action]");
     if (!btn) return;
     const action = btn.dataset.action;
 
-    if (action === "nav") {
-      setRoute(btn.dataset.route || "dashboard");
-      return;
-    }
-
-    if (action === "nav-open") {
-      navOpen = true;
-      render();
-      return;
-    }
-
-    if (action === "nav-close") {
-      navOpen = false;
-      render();
-      return;
-    }
-
-    if (action === "check-access") {
-      verifyAccessSession(true);
-      return;
-    }
+    if (action === "nav") return setRoute(btn.dataset.route || "dashboard");
+    if (action === "nav-open") { navOpen = true; return render(); }
+    if (action === "nav-close") { navOpen = false; return render(); }
+    if (action === "check-session") return checkSession(true);
+    if (action === "refresh-data") return loadAuthorizedData();
 
     if (action === "filter-status") {
       const view = btn.dataset.view;
@@ -294,24 +346,154 @@
 
     if (action === "set-dir-tab") {
       ctx.ui.directoryTab = btn.dataset.tab || "teams";
-      render();
+      return render();
+    }
+
+    if (action === "logout") {
+      await api.logout();
+      ctx.auth.authenticated = false;
+      ctx.auth.user = null;
+      ctx.ui.authError = "";
+      clearData();
+      showToast("Signed out.", "ok");
+      return setRoute("users");
+    }
+
+    if (action === "refresh-match") {
+      const id = btn.dataset.id;
+      const r = await api.call("matchRefresh", { params: { id }, body: {} });
+      showToast(r.ok ? r.data.message : r.error, r.ok ? "ok" : "warn");
       return;
     }
 
-    if (action === "set-alert-filter") {
-      ctx.ui.alertFilter = btn.dataset.value || "All";
-      render();
+    if (action === "collector-action") {
+      const act = btn.dataset.collectorAction;
+      const r = await api.call("collectorControl", { params: { action: act }, body: {} });
+      showToast(r.ok ? `Collector policy set to ${r.data.state}.` : r.error, r.ok ? "ok" : "danger");
+      if (r.ok) loadAuthorizedData();
       return;
     }
 
-    if (action === "blocked-mutation") {
-      const endpoint = btn.dataset.endpoint || "";
-      showToast(
-        endpoint
-          ? `Unavailable: ${endpoint} requires an authenticated Cloudflare Access JWT session.`
-          : "Unavailable: Cloudflare Access JWT session required.",
-        "warn"
-      );
+    if (action === "alert-read") {
+      const id = btn.dataset.id;
+      const r = await api.call("alertsMarkRead", { params: { id }, body: {} });
+      showToast(r.ok ? "Alert marked as read." : r.error, r.ok ? "ok" : "danger");
+      if (r.ok) loadAuthorizedData();
+    }
+  });
+
+  document.addEventListener("change", async (event) => {
+    const el = event.target;
+    const kind = el.dataset?.change;
+    if (!kind) return;
+
+    if (kind === "match-priority") {
+      const id = el.dataset.id;
+      const r = await api.call("matchPriority", { params: { id }, body: { priority: el.value } });
+      showToast(r.ok ? `Priority updated to ${el.value}.` : r.error, r.ok ? "ok" : "danger");
+      if (r.ok) loadAuthorizedData();
+      return;
+    }
+
+    if (kind === "match-visibility") {
+      const id = el.dataset.id;
+      const r = await api.call("matchVisibility", { params: { id }, body: { visibilityMode: el.value } });
+      showToast(r.ok ? `Visibility updated to ${el.value}.` : r.error, r.ok ? "ok" : "danger");
+      if (r.ok) loadAuthorizedData();
+    }
+  });
+
+  document.addEventListener("input", (event) => {
+    const el = event.target;
+    const kind = el.dataset?.input;
+    if (!kind) return;
+    if (kind === "priority-search") ctx.ui.priority.search = el.value;
+    else if (kind === "visibility-search") ctx.ui.visibility.search = el.value;
+    else if (kind === "matches-search") ctx.ui.matches.search = el.value;
+    else if (kind === "audit-search") ctx.ui.auditSearch = el.value;
+    else return;
+    render();
+  });
+
+  document.addEventListener("submit", async (event) => {
+    const form = event.target.closest("[data-submit]");
+    if (!form) return;
+    event.preventDefault();
+    const kind = form.dataset.submit;
+    const fd = new FormData(form);
+
+    if (kind === "login") {
+      ctx.ui.authError = "";
+      const r = await api.login(String(fd.get("username") || ""), String(fd.get("password") || ""));
+      form.reset();
+      if (!r.ok) {
+        ctx.ui.authError = r.error || "Sign in failed.";
+        return render();
+      }
+      ctx.auth.authenticated = true;
+      ctx.auth.user = r.data.user;
+      ctx.auth.bootstrapAvailable = false;
+      showToast(`Signed in as ${r.data.user.username}.`, "ok");
+      setRoute("dashboard");
+      await loadAuthorizedData();
+      return;
+    }
+
+    if (kind === "bootstrap") {
+      ctx.ui.authError = "";
+      const payload = {
+        username: String(fd.get("username") || ""),
+        displayName: String(fd.get("displayName") || ""),
+        password: String(fd.get("password") || "")
+      };
+      const token = String(fd.get("bootstrapToken") || "");
+      const r = await api.bootstrap(payload, token || undefined);
+      form.reset();
+      if (!r.ok) {
+        ctx.ui.authError = r.error || "Bootstrap failed.";
+        return render();
+      }
+      ctx.auth.authenticated = true;
+      ctx.auth.user = r.data.user;
+      ctx.auth.bootstrapAvailable = false;
+      showToast("Initial Super Admin created and signed in.", "ok");
+      setRoute("dashboard");
+      await loadAuthorizedData();
+      return;
+    }
+
+    if (kind === "change-password") {
+      const r = await api.changePassword(String(fd.get("currentPassword") || ""), String(fd.get("newPassword") || ""));
+      form.reset();
+      showToast(r.ok ? "Password updated." : r.error, r.ok ? "ok" : "danger");
+      return;
+    }
+
+    if (kind === "create-user") {
+      const r = await api.call("usersCreate", {
+        body: {
+          username: String(fd.get("username") || ""),
+          password: String(fd.get("password") || ""),
+          roleId: String(fd.get("roleId") || "VIEWER"),
+          displayName: String(fd.get("displayName") || "")
+        }
+      });
+      form.reset();
+      showToast(r.ok ? `Created user ${r.data.user.username}.` : r.error, r.ok ? "ok" : "danger");
+      if (r.ok) loadAuthorizedData();
+      return;
+    }
+
+    if (kind === "save-settings") {
+      const r = await api.call("appSettings", {
+        body: {
+          maxHighPrioritySlots: Number(fd.get("maxHighPrioritySlots") || 4),
+          defaultPriority: String(fd.get("defaultPriority") || "NORMAL"),
+          hideFinishedAfterDays: Number(fd.get("hideFinishedAfterDays") || 3)
+        }
+      });
+      showToast(r.ok ? "Settings saved to D1." : r.error, r.ok ? "ok" : "danger");
+      if (r.ok) loadAuthorizedData();
     }
   });
 
@@ -328,5 +510,5 @@
   });
 
   render();
-  verifyAccessSession(false);
+  checkSession(false);
 })();
