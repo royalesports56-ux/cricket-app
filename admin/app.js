@@ -86,7 +86,13 @@
       alerts: null,
       auditLogs: null,
       settings: null,
-      users: null
+      users: null,
+      series: null,
+      teams: null,
+      players: null,
+      collectorConfig: null,
+      collectorStatus: null,
+      apiManagement: null
     },
     ui: {
       authError: "",
@@ -144,7 +150,13 @@
       alerts: null,
       auditLogs: null,
       settings: null,
-      users: null
+      users: null,
+      series: null,
+      teams: null,
+      players: null,
+      collectorConfig: null,
+      collectorStatus: null,
+      apiManagement: null
     };
   }
 
@@ -586,31 +598,49 @@
 
   async function loadAuthorizedData() {
     if (!ctx.auth.authenticated) return;
-    const tasks = [];
-
-    if (hasPerm("dashboard.read")) {
-      tasks.push(api.call("dashboardSummary").then((r) => { if (r.ok) ctx.data.summary = r.data.data; }));
-    }
-    if (hasPerm("matches.read")) {
-      tasks.push(api.call("matchesList").then((r) => { if (r.ok) ctx.data.matches = r.data.data.matches; }));
-    }
-    if (hasPerm("metrics.read")) {
-      tasks.push(api.call("cloudflareUsage").then((r) => { if (r.ok) ctx.data.metrics = r.data.data; }));
-    }
-    if (hasPerm("alerts.read")) {
-      tasks.push(api.call("alertsList").then((r) => { if (r.ok) ctx.data.alerts = r.data.data.alerts; }));
-    }
-    if (hasPerm("audit.read")) {
-      tasks.push(api.call("auditLogs").then((r) => { if (r.ok) ctx.data.auditLogs = r.data.data.logs; }));
-    }
-    if (hasPerm("settings.read")) {
-      tasks.push(api.call("settingsRead").then((r) => { if (r.ok) ctx.data.settings = r.data.data.settings; }));
-    }
-    if (hasPerm("users.read")) {
-      tasks.push(api.call("usersList").then((r) => { if (r.ok) ctx.data.users = r.data.data.users; }));
-    }
-
-    await Promise.all(tasks);
+    const jobs = [];
+    const load = (_permission, route, assign, pick = (d) => d) => {
+      jobs.push(api.call(route).then((r) => {
+        if (!r.ok) return;
+        const payload = r.data?.data ?? r.data ?? {};
+        assign(pick(payload));
+      }));
+    };
+    load("dashboard.read", "dashboardSummary", (v) => {
+      ctx.data.summary = {
+        ...v,
+        totalMatches: v.total_matches ?? v.totalMatches ?? 0,
+        priorityCounts: { HIGH: v.high_priority_matches ?? 0 },
+        visibilityCounts: { HIDDEN: v.hidden_matches ?? 0 },
+        unreadAlerts: v.unread_notifications ?? 0,
+        collector: {
+          collector_name: v.collector_status?.name || v.collector_status?.collector_name || "Collector",
+          last_run: v.collector_status?.last_run || v.last_successful_collection,
+          last_success: v.last_successful_collection,
+          last_error: v.last_collection_error
+        }
+      };
+    });
+    load("matches.read", "matchesList", (v) => {
+      ctx.data.matches = (v.matches || []).map((m) => ({
+        ...m,
+        matchId: m.match_id ?? m.matchId ?? m.id,
+        visibilityMode: m.visibility ?? m.visibilityMode ?? "AUTO",
+        updatedAt: m.updated_at ?? m.updatedAt
+      }));
+    });
+    load("metrics.read", "cloudflareUsage", (v) => { ctx.data.metrics = v; });
+    load("alerts.read", "alertsList", (v) => { ctx.data.alerts = v.notifications || v.alerts || []; });
+    load("audit.read", "auditLogs", (v) => { ctx.data.auditLogs = v.logs || v.events || []; });
+    load("settings.read", "settingsRead", (v) => { ctx.data.settings = v.settings || v; });
+    load("users.read", "usersList", (v) => { ctx.data.users = v.users || []; });
+    load("series.read", "seriesList", (v) => { ctx.data.series = v.series || []; });
+    load("teams.read", "teamsList", (v) => { ctx.data.teams = v.teams || []; });
+    load("players.read", "playersList", (v) => { ctx.data.players = v.players || []; });
+    load("collector.read", "collectorConfig", (v) => { ctx.data.collectorConfig = v.config || v; });
+    load("collector.read", "collectorStatus", (v) => { ctx.data.collectorStatus = v.status || v; });
+    load("api.read", "apiManagement", (v) => { ctx.data.apiManagement = v; });
+    await Promise.all(jobs);
     render();
   }
 
@@ -674,7 +704,7 @@
     const activeTitle = ROUTE_TITLES[currentRoute] || "Dashboard";
     const authTone = ctx.auth.authenticated ? "ok" : ctx.auth.checking ? "muted" : "warn";
     const authShort = ctx.auth.authenticated
-      ? ctx.auth.user.username
+      ? (ctx.auth.user?.username || ctx.auth.user?.email || "Admin")
       : ctx.auth.checking
         ? "Checking…"
         : ctx.auth.apiAvailable
@@ -813,15 +843,14 @@
 
     if (action === "refresh-match") {
       const id = btn.dataset.id;
-      const r = await api.call("matchRefresh", { params: { id }, body: {} });
-      showToast(r.ok ? r.data.message : r.error, r.ok ? "ok" : "warn");
+      showToast("Manual match refresh is not exposed by the current Worker API.", "warn");
       return;
     }
 
     if (action === "collector-action") {
       const act = btn.dataset.collectorAction;
-      const r = await api.call("collectorControl", { params: { action: act }, body: {} });
-      showToast(r.ok ? `Collector policy set to ${r.data.state}.` : r.error, r.ok ? "ok" : "danger");
+      const r = await api.call("collectorControl", { body: { action: act } });
+      showToast(r.ok ? "Collector action accepted." : r.error, r.ok ? "ok" : "danger");
       if (r.ok) loadAuthorizedData();
       return;
     }
@@ -849,7 +878,7 @@
 
     if (kind === "match-visibility") {
       const id = el.dataset.id;
-      const r = await api.call("matchVisibility", { params: { id }, body: { visibilityMode: el.value } });
+      const r = await api.call("matchVisibility", { params: { id }, body: { visibility: el.value } });
       showToast(r.ok ? `Visibility updated to ${el.value}.` : r.error, r.ok ? "ok" : "danger");
       if (r.ok) loadAuthorizedData();
     }
@@ -885,7 +914,7 @@
       ctx.auth.authenticated = true;
       ctx.auth.user = r.data.user;
       ctx.auth.bootstrapAvailable = false;
-      showToast(`Signed in as ${r.data.user.username}.`, "ok");
+      showToast(`Signed in as ${r.data.user?.username || "Admin"}.`, "ok");
       setRoute("dashboard");
       await loadAuthorizedData();
       return;
@@ -915,9 +944,8 @@
     }
 
     if (kind === "change-password") {
-      const r = await api.changePassword(String(fd.get("currentPassword") || ""), String(fd.get("newPassword") || ""));
-      form.reset();
-      showToast(r.ok ? "Password updated." : r.error, r.ok ? "ok" : "danger");
+      const r = await api.changePassword();
+      showToast(r.error, "warn");
       return;
     }
 

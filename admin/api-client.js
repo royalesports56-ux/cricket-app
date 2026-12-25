@@ -1,41 +1,48 @@
-/* Wicketly Admin Control Center — Real Worker API Client
- * Connects to the Cloudflare Worker /admin-api/* custom auth & RBAC backend.
+/* Wicketly Admin Control Center — Cloudflare Worker API Client
+ * Connects to the Cloudflare Worker /admin/api/* auth & RBAC backend.
  * - Uses HttpOnly, Secure, SameSite session cookies via credentials: "include".
- * - Sends X-Requested-With: WicketlyAdmin CSRF header on all requests.
+ * - Sends the Worker's X-Admin-Request mutation guard header.
  * - Never stores passwords or session tokens in localStorage or sessionStorage.
  */
 (function (global) {
   "use strict";
 
-  const CSRF_HEADER_NAME = "X-Requested-With";
-  const CSRF_HEADER_VALUE = "WicketlyAdmin";
+  const CSRF_HEADER_NAME = "X-Admin-Request";
+  const CSRF_HEADER_VALUE = "1";
 
   const PLANNED_ENDPOINTS = {
-    authSession: "GET /admin-api/auth/session",
-    authBootstrap: "POST /admin-api/auth/bootstrap",
-    authLogin: "POST /admin-api/auth/login",
-    authLogout: "POST /admin-api/auth/logout",
-    authChangePassword: "POST /admin-api/auth/password",
-    dashboardSummary: "GET /admin-api/summary",
-    matchesList: "GET /admin-api/matches",
-    matchLive: "GET /matches/:id/live",
-    matchPriority: "PATCH /admin-api/matches/:id/priority",
-    matchPriorityBulk: "POST /admin-api/matches/priority/bulk",
-    matchVisibility: "PATCH /admin-api/matches/:id/visibility",
-    matchVisibilityBulk: "POST /admin-api/matches/visibility/bulk",
-    matchRefresh: "POST /admin-api/matches/:id/refresh",
-    seriesVisibility: "PATCH /admin-api/series/:id/visibility",
-    collectorControl: "POST /admin-api/collector/:action",
-    apiConfig: "PATCH /admin-api/api-config",
-    cloudflareUsage: "GET /admin-api/cloudflare/metrics",
-    alertsList: "GET /admin-api/alerts",
-    alertsMarkRead: "PATCH /admin-api/alerts/:id/read",
-    auditLogs: "GET /admin-api/audit-logs",
-    settingsRead: "GET /admin-api/settings",
-    appSettings: "PUT /admin-api/settings",
-    usersList: "GET /admin-api/users",
-    usersCreate: "POST /admin-api/users",
-    usersUpdate: "PATCH /admin-api/users/:id"
+    authStatus: "GET /admin/api/auth/status",
+    authMe: "GET /admin/api/auth/me",
+    authBootstrap: "POST /admin/api/auth/setup",
+    authLogin: "POST /admin/api/auth/login",
+    authLogout: "POST /admin/api/auth/logout",
+    dashboardSummary: "GET /admin/api/dashboard",
+    matchesList: "GET /admin/api/matches",
+    matchLive: "GET /admin/api/matches/:id/live",
+    matchPriority: "PUT /admin/api/matches/:id/priority",
+    matchPriorityBulk: "POST /admin/api/matches/priority/bulk",
+    matchVisibility: "PUT /admin/api/matches/:id/visibility",
+    matchVisibilityBulk: "POST /admin/api/matches/visibility/bulk",
+    seriesList: "GET /admin/api/series",
+    seriesSettings: "GET /admin/api/series/:id/settings",
+    seriesSettingsUpdate: "PUT /admin/api/series/:id/settings",
+    collectorConfig: "GET /admin/api/collector/config",
+    collectorConfigUpdate: "PUT /admin/api/collector/config",
+    collectorStatus: "GET /admin/api/collector/status",
+    collectorControl: "POST /admin/api/collector/actions",
+    apiManagement: "GET /admin/api/api-management",
+    cloudflareUsage: "GET /admin/api/cloudflare/metrics",
+    alertsList: "GET /admin/api/notifications",
+    alertsMarkRead: "PATCH /admin/api/notifications/:id/read",
+    alertsCreate: "POST /admin/api/notifications",
+    auditLogs: "GET /admin/api/audit-logs",
+    settingsRead: "GET /admin/api/settings",
+    appSettings: "PUT /admin/api/settings",
+    usersList: "GET /admin/api/users",
+    usersCreate: "POST /admin/api/users",
+    usersUpdate: "PATCH /admin/api/users/:id",
+    teamsList: "GET /admin/api/teams",
+    playersList: "GET /admin/api/players"
   };
 
   function getApiBase() {
@@ -73,7 +80,7 @@
     };
 
     if (options.bootstrapToken) {
-      headers["X-Bootstrap-Token"] = String(options.bootstrapToken);
+      headers["X-Admin-Setup-Secret"] = String(options.bootstrapToken);
     }
 
     let body;
@@ -125,18 +132,48 @@
     }
   }
 
+  function normalizeAdminUser(raw) {
+    const source = raw?.user || raw?.admin || raw || {};
+    return {
+      ...source,
+      username: source.username || source.display_name ||
+        source.displayName || source.email || source.subject || "Admin",
+      email: source.email || "",
+      role: source.role || source.role_key || "admin",
+      permissions: Array.isArray(source.permissions) ? source.permissions : []
+    };
+  }
   global.AdminApiClient = {
     mode: "custom-session-cookie",
     authMethod: "Username & Password (HttpOnly Session Cookie)",
     plannedEndpoints: PLANNED_ENDPOINTS,
     call: callApi,
-    getSession: () => callApi("authSession"),
+    getSession: async () => {
+      const status = await callApi("authStatus");
+      if (!status.ok) return status;
+      const statusData = status.data?.data || status.data || {};
+      const me = await callApi("authMe");
+      if (me.ok) {
+        const meData = me.data?.data || me.data || {};
+        return { ...me, data: { authenticated: true, user: normalizeAdminUser(meData),
+          bootstrapAvailable: false, bootstrapRequiresToken: false } };
+      }
+      if (me.status !== 401 && me.status !== 403) return me;
+      return { ...status, data: {
+        authenticated: false,
+        bootstrapAvailable: Boolean(statusData.setupRequired ?? statusData.setup_required ?? statusData.bootstrapAvailable ?? statusData.needsSetup),
+        bootstrapRequiresToken: Boolean(statusData.setupRequiresSecret ?? statusData.setup_requires_secret ?? statusData.bootstrapRequiresToken)
+      }};
+    },
     bootstrap: (payload, bootstrapToken) =>
       callApi("authBootstrap", { body: payload, bootstrapToken }),
-    login: (username, password) =>
-      callApi("authLogin", { body: { username, password } }),
+    login: async (username, password) => {
+      const result = await callApi("authLogin", { body: { username, password } });
+      if (!result.ok) return result;
+      const payload = result.data?.data || result.data || {};
+      return { ...result, data: { ...payload, user: normalizeAdminUser(payload) } };
+    },
     logout: () => callApi("authLogout", { body: {} }),
-    changePassword: (currentPassword, newPassword) =>
-      callApi("authChangePassword", { body: { currentPassword, newPassword } })
+    changePassword: () => ({ ok: false, error: "Password-change endpoint is not available in the current Worker API." })
   };
 })(window);

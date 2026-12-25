@@ -1,5 +1,5 @@
 /* Wicketly Admin Control Center — Flat Operations Console Views
- * Connected to real Worker /admin-api/* endpoints with session-cookie auth & RBAC.
+ * Connected to real Worker /admin/api/* endpoints with session-cookie auth & RBAC.
  * Zero sample data, zero fake auth, zero localStorage secrets.
  */
 (function (global) {
@@ -196,7 +196,7 @@
   function renderPriority(_state, ctx) {
     const ep = endpoints();
     const ui = ctx.ui.priority;
-    const canWrite = hasPerm(ctx, "matches.priority.write");
+    const canWrite = hasPerm(ctx, "priority.write");
     const matches = filterMatches(ctx.data.matches, ui.search, ui.statusFilter);
     const counts = countBy(ctx.data.matches, "priority");
 
@@ -262,7 +262,7 @@
   function renderVisibility(_state, ctx) {
     const ep = endpoints();
     const ui = ctx.ui.visibility;
-    const canWrite = hasPerm(ctx, "matches.visibility.write");
+    const canWrite = hasPerm(ctx, "visibility.write");
     const matches = filterMatches(ctx.data.matches, ui.search, ui.statusFilter);
     const counts = countBy(ctx.data.matches, "visibilityMode");
 
@@ -309,7 +309,7 @@
                     <td>${esc(m.status || "—")}</td>
                     <td>
                       <select class="select" data-change="match-visibility" data-id="${esc(m.matchId)}" ${canWrite ? "" : "disabled"}>
-                        ${["AUTO", "VISIBLE", "HIDDEN"].map((v) => `<option value="${v}" ${m.visibilityMode === v ? "selected" : ""}>${v}</option>`).join("")}
+                        ${["AUTO", "VISIBLE", "HIDDEN"].map((v) => `<option value="${v}" ${(m.visibilityMode || m.visibility || "AUTO") === v ? "selected" : ""}>${v}</option>`).join("")}
                       </select>
                     </td>
                     <td class="mono">${esc(m.priority)}</td>
@@ -407,8 +407,10 @@
         "Series-level visibility controls."
       )}
       <section class="section-band">
-        ${sectionHead("Series Visibility", ep.seriesVisibility)}
-        ${unavailableLine("Series listing endpoint not defined", "Visibility updates are supported per series_id via the Worker API once series records are available.")}
+        ${sectionHead("Series from Worker", ep.seriesList)}
+        ${Array.isArray(ctx.data.series)
+          ? (ctx.data.series.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Series</th><th>Series ID</th><th>Status</th></tr></thead><tbody>${ctx.data.series.map((item) => `<tr><td class="cell-primary">${esc(item.name || item.title || "—")}</td><td class="mono">${esc(item.id || item.series_id || "—")}</td><td>${esc(item.status || item.visibility || "—")}</td></tr>`).join("")}</tbody></table></div>` : unavailableLine("No series returned", "The Worker returned an empty series list."))
+          : unavailableLine("Series unavailable", authReason(ctx))}
       </section>
     `;
   }
@@ -426,7 +428,9 @@
         <span class="section-band-meta">No endpoint defined</span>
       </div>
       <section class="section-band">
-        ${unavailableLine(`${tab === "teams" ? "Teams" : "Players"} directory unavailable`, "No teams/players endpoint exists in the Worker yet.")}
+        ${tab === "teams"
+          ? (Array.isArray(ctx.data.teams) ? (ctx.data.teams.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Team</th><th>Short name</th><th>Team ID</th></tr></thead><tbody>${ctx.data.teams.map((t) => `<tr><td class="cell-primary">${esc(t.name || "—")}</td><td class="mono">${esc(t.short_name || t.shortName || "—")}</td><td class="mono">${esc(t.id || "—")}</td></tr>`).join("")}</tbody></table></div>` : unavailableLine("No teams returned", "The Worker returned an empty teams list.")) : unavailableLine("Teams unavailable", authReason(ctx)))
+          : (Array.isArray(ctx.data.players) ? (ctx.data.players.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Player</th><th>Team</th><th>Role</th><th>Player ID</th></tr></thead><tbody>${ctx.data.players.map((p) => `<tr><td class="cell-primary">${esc(p.name || "—")}</td><td>${esc(p.team_name || p.team || "—")}</td><td>${esc(p.role || "—")}</td><td class="mono">${esc(p.id || "—")}</td></tr>`).join("")}</tbody></table></div>` : unavailableLine("No players returned", "The Worker returned an empty players list.")) : unavailableLine("Players unavailable", authReason(ctx)))}
       </section>
     `;
   }
@@ -436,7 +440,7 @@
     const ep = endpoints();
     const entries = Object.entries(ep);
     return `
-      ${pageHeader("API Management", "Worker /admin-api/* routes and session authentication contract.")}
+      ${pageHeader("API Management", "Worker /admin/api/* routes and session-cookie authentication contract.")}
       <section class="section-band">
         ${sectionHead("Endpoint Contract", `${entries.length} routes`)}
         <div class="table-wrap">
@@ -444,7 +448,7 @@
             <thead><tr><th>Key</th><th>Path</th><th>Auth</th></tr></thead>
             <tbody>
               ${entries.map(([key, path]) => {
-                const isPublicAuth = key === "authSession" || key === "authBootstrap" || key === "authLogin" || key === "authLogout";
+                const isPublicAuth = key === "authStatus" || key === "authMe" || key === "authBootstrap" || key === "authLogin" || key === "authLogout";
                 const isPublicRead = key === "matchLive";
                 const authLabel = isPublicRead
                   ? "Public read-only snapshot"
@@ -473,10 +477,10 @@
     return `
       ${pageHeader("Cloudflare Monitor", "D1 row counts and collector status (Analytics API not bound).")}
       ${metricStrip([
-        { label: "Matches", value: m?.d1Rows ? String(m.d1Rows.matches) : "—", sub: m ? "D1 rows" : "Unavailable", unavailable: !m },
-        { label: "Snapshots", value: m?.d1Rows ? String(m.d1Rows.matchSnapshots) : "—", sub: m ? "D1 rows" : "Unavailable", unavailable: !m },
-        { label: "Commentary", value: m?.d1Rows ? String(m.d1Rows.commentary) : "—", sub: m ? "D1 rows" : "Unavailable", unavailable: !m },
-        { label: "Active Sessions", value: m?.d1Rows ? String(m.d1Rows.activeAdminSessions) : "—", sub: m ? "Hashed in D1" : "Unavailable", unavailable: !m }
+        { label: "Matches", value: (m?.d1Rows || m?.d1_rows) ? String((m.d1Rows || m.d1_rows).matches ?? "—") : "—", sub: m ? "D1 rows" : "Unavailable", unavailable: !m },
+        { label: "Snapshots", value: (m?.d1Rows || m?.d1_rows) ? String((m.d1Rows || m.d1_rows).matchSnapshots ?? (m.d1Rows || m.d1_rows).match_snapshots ?? "—") : "—", sub: m ? "D1 rows" : "Unavailable", unavailable: !m },
+        { label: "Commentary", value: (m?.d1Rows || m?.d1_rows) ? String((m.d1Rows || m.d1_rows).commentary ?? "—") : "—", sub: m ? "D1 rows" : "Unavailable", unavailable: !m },
+        { label: "Active Sessions", value: (m?.d1Rows || m?.d1_rows) ? String((m.d1Rows || m.d1_rows).activeAdminSessions ?? (m.d1Rows || m.d1_rows).active_admin_sessions ?? "—") : "—", sub: m ? "Hashed in D1" : "Unavailable", unavailable: !m }
       ], "cols-4")}
       <section class="section-band">
         ${sectionHead("Infrastructure Metrics", ep.cloudflareUsage)}
@@ -490,11 +494,11 @@
   /* ==================== 10. DATA COLLECTOR ==================== */
   function renderCollector(_state, ctx) {
     const ep = endpoints();
-    const col = ctx.data.summary?.collector;
+    const col = ctx.data.collectorStatus || ctx.data.summary?.collector;
     return `
       ${pageHeader(
         "Data Collector",
-        "Inspect last scheduled collector run status. Runtime pause/resume/stop controls are not connected yet.",
+        "Inspect the Worker collector status and configured collection policy.",
         `
           <button type="button" class="btn btn-sm" disabled title="Unavailable until connected to runCollector()">Pause</button>
           <button type="button" class="btn btn-sm" disabled title="Unavailable until connected to runCollector()">Resume</button>
@@ -509,10 +513,11 @@
         ${sectionHead("Execution Status", "")}
         ${col
           ? `<table class="kv-table"><tbody>
-              <tr><td class="kv-key">Collector</td><td class="mono">${esc(col.collector_name)}</td></tr>
-              <tr><td class="kv-key">Last run</td><td class="mono">${esc(formatTs(col.last_run))}</td></tr>
-              <tr><td class="kv-key">Last success</td><td class="mono">${esc(formatTs(col.last_success))}</td></tr>
-              <tr><td class="kv-key">Last error</td><td>${esc(col.last_error || "None")}</td></tr>
+              <tr><td class="kv-key">Collector</td><td class="mono">${esc(col.collector_name || col.name || col.status || "—")}</td></tr>
+              <tr><td class="kv-key">Last run</td><td class="mono">${esc(formatTs(col.last_run || col.lastRunAt))}</td></tr>
+              <tr><td class="kv-key">Last success</td><td class="mono">${esc(formatTs(col.last_success || col.last_successful_collection))}</td></tr>
+              <tr><td class="kv-key">Last error</td><td>${esc(col.last_error || col.last_collection_error || "None")}</td></tr>
+              <tr><td class="kv-key">Policy</td><td class="mono">${esc(ctx.data.collectorConfig?.policy || ctx.data.collectorConfig?.mode || "—")}</td></tr>
             </tbody></table>`
           : unavailableLine("Collector state unavailable", authReason(ctx))}
       </section>
@@ -566,8 +571,8 @@
         )}
 
         <section class="section-band">
-          ${sectionHead("Sign In", auth.apiAvailable ? "POST /admin-api/auth/login" : "Backend not connected")}
-          ${!auth.apiAvailable ? unavailableLine("Backend unreachable", "Deploy or connect the Worker backend so /admin-api/auth/login can verify credentials server-side.") : ""}
+          ${sectionHead("Sign In", auth.apiAvailable ? "POST /admin/api/auth/login" : "Backend not connected")}
+          ${!auth.apiAvailable ? unavailableLine("Backend unreachable", "Deploy or connect the Worker backend so /admin/api/auth/login can verify credentials server-side.") : ""}
           <form class="auth-form-stack" data-submit="login">
             ${ctx.ui.authError ? `<div class="auth-error">${esc(ctx.ui.authError)}</div>` : ""}
             <div class="field">
@@ -587,7 +592,7 @@
 
         ${auth.bootstrapAvailable ? `
           <section class="section-band">
-            ${sectionHead("One-Time Super Admin Bootstrap", "POST /admin-api/auth/bootstrap")}
+            ${sectionHead("One-Time Super Admin Bootstrap", "POST /admin/api/auth/setup")}
             <form class="auth-form-stack" data-submit="bootstrap">
               <div class="field-hint">No admin accounts exist yet. This setup locks permanently once the first SUPER_ADMIN is created.</div>
               <div class="field">
@@ -636,7 +641,7 @@
       </section>
 
       <section class="section-band">
-        ${sectionHead("Change Password", "POST /admin-api/auth/password")}
+        ${sectionHead("Change Password", "Not exposed by Worker API")}
         <form class="auth-form-grid" data-submit="change-password">
           <div class="field">
             <label for="cpCurrent">Current Password</label>
@@ -652,7 +657,7 @@
 
       ${canRead ? `
         <section class="section-band">
-          ${sectionHead("Admin Accounts", "GET /admin-api/users")}
+          ${sectionHead("Admin Accounts", "GET /admin/api/users")}
           <div class="table-wrap">
             <table class="data-table">
               <thead><tr><th>Username</th><th>Display Name</th><th>Role</th><th>Status</th><th class="num">Last Login</th></tr></thead>
@@ -676,7 +681,7 @@
 
       ${canManage ? `
         <section class="section-band">
-          ${sectionHead("Create Admin User", "POST /admin-api/users")}
+          ${sectionHead("Create Admin User", "POST /admin/api/users")}
           <form class="auth-form-grid" data-submit="create-user">
             <div class="field">
               <label for="nuUsername">Username</label>
@@ -777,7 +782,7 @@
                 </div>
               </div>
               <div class="form-actions">
-                <span class="field-hint">${canWrite ? "Changes persist directly to D1 via PUT /admin-api/settings." : "Read-only role (settings.write required)."}</span>
+                <span class="field-hint">${canWrite ? "Changes persist directly to D1 via PUT /admin/api/settings." : "Read-only role (settings.write required)."}</span>
                 <button type="submit" class="btn btn-primary btn-sm" ${canWrite ? "" : "disabled"}>Save Settings</button>
               </div>
             </form>`}

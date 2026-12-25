@@ -745,34 +745,10 @@
     return JSON.parse(JSON.stringify(val));
   }
 
-  function loadState() {
-    try {
-      const raw = global.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.matches) && parsed.settings) {
-          return parsed;
-        }
-      }
-    } catch (_err) {
-      // Ignore storage read errors in restricted environments
-    }
-    return createSeedState();
-  }
+  function loadState() { return null; }
+  function saveState() { return false; }
+  function resetState() { return null; }
 
-  function saveState(state) {
-    try {
-      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_err) {
-      // Ignore storage quota errors
-    }
-  }
-
-  function resetState() {
-    const fresh = createSeedState();
-    saveState(fresh);
-    return fresh;
-  }
 
   /* Computes effective App Visibility independently of collection priority. */
   function computeEffectiveVisibility(match, state) {
